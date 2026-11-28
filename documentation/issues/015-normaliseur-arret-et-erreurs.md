@@ -1,6 +1,6 @@
 # 015 – Normaliseur : raison d'arrêt, refus et erreurs des fournisseurs
 
-**Branche :** à créer · **Dépend de :** 0003, 012 (même fichier `ResponseNormalizer`) · **Priorité :** moyenne
+**Branche :** `41-normaliseur-raison-darrêt-refus-et-erreurs-des-fournisseurs` (#41) · **Dépend de :** 0003, 012 (même fichier `ResponseNormalizer`) · **Priorité :** moyenne
 
 > Issue issue de la comparaison entre `documentation/api/*.md` et les classes `src/Service/Ia/Fournisseur/` (2026-11-27).
 
@@ -37,7 +37,14 @@ L'admin sait, en lisant les journaux, pourquoi une génération a échoué ou a 
 | Corps de l'erreur | On extrait **uniquement un code machine**, jamais le message, car le message d'OpenAI peut reprendre un morceau de la clé (« Incorrect API key provided: sk-… »). Ordre : `error.code`, puis `error.type` (OpenAI, Anthropic), puis `code`, puis `type` (Mistral). Passé par `sanitize_key()` et coupé à 64 caractères. Pour Ollama (`error` est une chaîne libre) : pas de code. |
 | Identifiant de requête | En-tête `x-request-id` (OpenAI, Mistral) ou `request-id` (Anthropic), conservé s'il correspond à `^[A-Za-z0-9_-]{1,128}$`. |
 | Journalisation | Le `WP_Error` du normaliseur porte `status`, `provider_code` et `request_id` dans ses données. `logFailure()` les ajoute au message : « AI generation failed (anthropic, wpia_provider_error, HTTP 400, invalid_request_error, req_018…) ». Aucun contenu de prompt ni de réponse. |
-| Réponse au visiteur | `PublicChatHandler` continue d'utiliser le message du `WP_Error`. Les données (`status`, `provider_code`, `request_id`, `retry_after`) ne sont **pas** renvoyées au navigateur. |
+| Réponse au visiteur | `PublicChatHandler::erreurDepuis()` renvoyait jusqu'ici un message générique pour tout code inconnu : deux cas sont ajoutés. `wpia_refusal` → HTTP 422, code `wpia_refusal` ; `wpia_rate_limited` et `wpia_provider_unavailable` → HTTP 503, code `wpia_service_busy`. Les deux utilisent le message du `WP_Error`. Les données (`status`, `provider_code`, `request_id`, `retry_after`) ne sont **pas** renvoyées au navigateur. |
+| Ordre des contrôles | La raison d'arrêt est lue **avant** le contenu : un refus Anthropic peut arriver avec `content: []`, qui donnerait sinon `wpia_invalid_response`. Ordre : JSON valide → refus / erreur → contenu → troncature. |
+| Raison de la troncature | Le résultat porte `'tronquee' => true` et `'raison_arret' => '<raison>'`, lus par `AiGenerationService` pour le journal. Le front ne reçoit que `texte` et `html`. |
+| Signature de `normalize()` | Le paramètre `$max_tokens` est retiré (il ne servait qu'au contrôle supprimé ; un seul appelant). |
+| Journal des erreurs hors fournisseur | `logFailure()` n'ajoute le statut HTTP, le code et l'identifiant que pour un vrai fournisseur : `wpia_limit_reached` porte aussi `status => 429` (005) et ne doit pas apparaître comme un « HTTP 429 » du fournisseur. |
+| Tokens d'un refus | L'estimation réservée est confirmée (`confirmer( $reservation, null )`, comportement actuel de `wasBilled()`), pas l'usage réel. Suffisant pour le plafond ; à affiner plus tard si besoin. |
+| `retry-after` | Entier uniquement (`ctype_digit`), plafonné à 3600 secondes. Une date HTTP est ignorée. |
+| Codes non textuels | `provider_code` accepte une valeur entière (Mistral) convertie en chaîne ; un tableau ou un objet est ignoré. |
 
 ## Tâches
 
@@ -64,6 +71,11 @@ L'admin sait, en lisant les journaux, pourquoi une génération a échoué ou a 
 - HTTP 401, corps OpenAI `{"error":{"message":"Incorrect API key provided: sk-abc…","code":"invalid_api_key"}}` → le journal contient `invalid_api_key` et **ne contient pas** `sk-abc`.
 - HTTP 400, corps Mistral `{"message":"…","type":"invalid_request_error","code":"unknown_model"}` → le journal contient `unknown_model`.
 - La réponse REST du chat public ne contient ni `request_id` ni `provider_code`.
+- Anthropic, `stop_reason: "refusal"`, `content: []` → `wpia_refusal` (pas `wpia_invalid_response`).
+- Mistral, `finish_reason: "error"` → `wpia_provider_error`.
+- Un `request-id` hors format est ignoré.
+- Un refus de quota (`wpia_limit_reached`) n'est pas journalisé avec « HTTP 429 ».
+- Chat public : `wpia_refusal` → 422 `wpia_refusal` ; `wpia_rate_limited` → 503 `wpia_service_busy`, avec le message du `WP_Error`.
 
 ## Tests
 

@@ -69,7 +69,7 @@ protection principale.
 5. **Échec** :
    - erreur réseau, timeout ou statut HTTP hors 2xx : la réservation est
      entièrement libérée (tokens et message) ;
-   - réponse 2xx inexploitable (JSON invalide, texte vide, limite de sortie) :
+   - réponse 2xx inexploitable (JSON invalide, texte vide, refus du modèle) :
      l'appel a été facturé, l'estimation est conservée.
 
 ## Refus

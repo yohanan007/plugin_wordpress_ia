@@ -143,7 +143,11 @@ confidentialité. Le contenu des messages est envoyé au fournisseur d'IA config
 Codes d'erreur : `400` (`wpia_invalid_message`, `wpia_invalid_history`), `403`
 (nonce périmé, géré par WordPress : `rest_cookie_invalid_nonce`), `404`
 (`wpia_unavailable`), `429` (`wpia_limit_reached` avec `portee`, ou `wpia_too_fast` avec
-`Retry-After`), `503` (`wpia_service_unavailable`).
+`Retry-After`), `422` (`wpia_refusal` : le modèle a refusé ou filtré la réponse),
+`503` (`wpia_service_busy` : fournisseur surchargé ou limite de débit, ou
+`wpia_service_unavailable` pour toute autre erreur). Pour `wpia_refusal` et
+`wpia_service_busy`, le widget affiche le `message` renvoyé ; aucun détail du
+fournisseur (statut, code, identifiant de requête) n'est transmis.
 
 ### Organisation du code
 

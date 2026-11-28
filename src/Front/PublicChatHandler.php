@@ -236,6 +236,13 @@ final class PublicChatHandler {
 					$erreur->get_error_message(), // Message de 005, déjà destiné au visiteur.
 					array( 'portee' => is_array( $data ) && isset( $data['portee'] ) ? (string) $data['portee'] : '' )
 				);
+			case 'wpia_refusal':
+				// Message du normaliseur, déjà destiné au visiteur ; les données du WP_Error
+				// (status, provider_code, request_id, retry_after) ne sortent jamais.
+				return $this->erreur( 422, 'wpia_refusal', $erreur->get_error_message() );
+			case 'wpia_rate_limited':
+			case 'wpia_provider_unavailable':
+				return $this->erreur( 503, 'wpia_service_busy', $erreur->get_error_message() );
 			case 'wpia_invalid_request':
 				return $this->erreur( 400, 'wpia_invalid_message', __( 'Le message ou l’historique est invalide.', 'plugin-wordpress-ia' ) );
 			default:
