@@ -426,12 +426,19 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 			assertTrue( str_ends_with( $capture['url'], $paths[ $type ] ), $type . ' endpoint' );
 			$payload = json_decode( $capture['args']['body'], true );
 			assertSameValue( 'test-model', $payload['model'], $type . ' configured model' );
-			if ( 'anthropic' === $type ) {
-				assertTrue( ! array_key_exists( 'temperature', $payload ), 'anthropic must not send temperature' );
+			if ( in_array( $type, array( 'anthropic', 'openai' ), true ) ) {
+				assertTrue( ! array_key_exists( 'temperature', $payload ), $type . ' must not send temperature' );
 			} else {
 				assertSameValue( 0.4, 'ollama' === $type ? $payload['options']['temperature'] : $payload['temperature'], $type . ' temperature' );
 			}
-			assertSameValue( 64, 'ollama' === $type ? $payload['options']['num_predict'] : ( 'anthropic' === $type ? $payload['max_tokens'] : $payload['max_tokens'] ), $type . ' token cap' );
+			$token_caps = array(
+				'ollama' => $payload['options']['num_predict'] ?? null,
+				'openai' => $payload['max_completion_tokens'] ?? null,
+			);
+			assertSameValue( 64, array_key_exists( $type, $token_caps ) ? $token_caps[ $type ] : $payload['max_tokens'], $type . ' token cap' );
+			if ( 'openai' === $type ) {
+				assertTrue( ! array_key_exists( 'max_tokens', $payload ), 'openai must not send max_tokens' );
+			}
 			assertTrue( ! str_contains( $capture['args']['body'], 'test-secret-never-log' ), $type . ' must not include the secret in the body' );
 
 			if ( 'anthropic' === $type ) {
@@ -1370,13 +1377,14 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 			assertTrue( ! is_wp_error( service( $cipher )->generate( 'Bonjour' ) ), 'generate should succeed' );
 			$system   = array( 'role' => 'system', 'content' => 'Réponds brièvement.' );
 			$user     = array( 'role' => 'user', 'content' => 'Bonjour' );
-			$expected = array(
-				'openai'    => array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'temperature' => 0.4, 'max_tokens' => 80 ),
+			$chat_compatible = array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'temperature' => 0.4, 'max_tokens' => 80 );
+			$expected        = array(
+				'openai'    => array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'max_completion_tokens' => 80 ),
+				'mistral'   => $chat_compatible + array( 'reasoning_effort' => 'none' ),
+				'custom'    => $chat_compatible,
 				'anthropic' => array( 'model' => 'test-model', 'max_tokens' => 80, 'messages' => array( $user ), 'system' => 'Réponds brièvement.' ),
 				'ollama'    => array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'stream' => false, 'options' => array( 'temperature' => 0.4, 'num_predict' => 80 ) ),
 			);
-			$expected['mistral'] = $expected['openai'] + array( 'reasoning_effort' => 'none' );
-			$expected['custom']  = $expected['openai'];
 			assertSameValue( json_encode( $expected[ $type ], JSON_UNESCAPED_UNICODE ), $capture->body, $type . ' body' );
 		}
 	);
@@ -1394,6 +1402,31 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 		}
 	);
 }
+
+$run(
+	'openai: reasoning_effort is sent only to reasoning models',
+	static function () use ( $cipher ): void {
+		$cases = array(
+			'gpt-4o-mini'       => null,
+			'gpt-4.1'           => null,
+			'gpt-6.2-sol'       => 'low',
+			'GPT-5'             => 'low',
+			'o4-mini'           => 'low',
+			'o3'                => 'low',
+			'gpt-5-chat-latest' => null,
+			'omni-test'         => null,
+		);
+		foreach ( $cases as $model => $effort ) {
+			$capture = chatFixture( 'openai' );
+			$GLOBALS['wpdb']->rows['chatbot'][1]['modele'] = $model;
+			assertTrue( ! is_wp_error( service( $cipher )->generate( 'Bonjour' ) ), $model . ' generate should succeed' );
+			assertSameValue( $model, $capture->payload['model'], $model . ' configured model' );
+			assertSameValue( $effort, $capture->payload['reasoning_effort'] ?? null, $model . ' reasoning_effort' );
+			assertTrue( ! array_key_exists( 'temperature', $capture->payload ), $model . ' must not send temperature' );
+			assertTrue( ! array_key_exists( 'max_tokens', $capture->payload ), $model . ' must not send max_tokens' );
+		}
+	}
+);
 
 $run(
 	'history: only the last 6 history messages are sent, the first being a user message',
@@ -2483,5 +2516,5 @@ $run(
 	}
 );
 
-assertSameValue( 113, $tests, 'total passing test count' );
+assertSameValue( 114, $tests, 'total passing test count' );
 echo "All {$tests} tests passed.\n";
