@@ -106,6 +106,27 @@ utilise `/api/chat`. Le fournisseur personnalisé doit donc exposer une API
 compatible OpenAI. Les appels externes utilisent l’API HTTP sûre de WordPress ;
 Ollama est autorisé en HTTP uniquement sur localhost.
 
+Paramètres envoyés par fournisseur :
+
+| Fournisseur | Température | Limite de sortie | Autre |
+|---|---|---|---|
+| OpenAI | non envoyée | `max_completion_tokens` | `reasoning_effort: "low"` si modèle de raisonnement |
+| Mistral | `temperature` | `max_tokens` | `reasoning_effort: "none"` |
+| Anthropic | non envoyée | `max_tokens` | cache du prompt système |
+| Ollama | `options.temperature` | `options.num_predict` | `stream: false` |
+| Personnalisé | `temperature` | `max_tokens` | — |
+
+OpenAI ne reçoit jamais `temperature` : les modèles de raisonnement (GPT-5,
+GPT-6, o3, o4-mini…) la refusent. La limite de sortie est envoyée dans
+`max_completion_tokens`, qui compte aussi les tokens de raisonnement. Les
+modèles dont le nom commence par `gpt-5`, `gpt-6` ou `o` suivi d’un chiffre
+reçoivent `reasoning_effort: "low"`, sauf les variantes `-chat`
+(`gpt-5-chat-latest`) ; les variantes `-pro`, qui n’acceptent que `high`, ne
+sont pas prises en charge. Avec un modèle de raisonnement, une limite de sortie
+trop basse peut donner une réponse vide. Le fournisseur personnalisé envoie
+toujours `temperature` et `max_tokens`, attendus par les serveurs compatibles
+OpenAI (vLLM, LM Studio, Ollama `/v1`).
+
 Mistral reçoit toujours `reasoning_effort: "none"` : les modèles hybrides comme
 Mistral Small 4 (`mistral-small-latest`) répondent alors vite, sans bloc de
 réflexion. Ce réglage n’est pas modifiable dans l’administration. Quand

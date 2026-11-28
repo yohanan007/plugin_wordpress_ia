@@ -512,7 +512,10 @@ class AdminController {
 						<td><input id="wpia-max-tokens" type="number" min="1" max="128000" name="<?php echo esc_attr( self::CONFIG_OPTION ); ?>[max_tokens]" value="<?php echo esc_attr( (string) ( $chatbot['max_tokens'] ?? 1024 ) ); ?>" /></td>
 					</tr>
 					<tr><th><label for="wpia-temperature"><?php esc_html_e( 'Température', 'plugin-wordpress-ia' ); ?></label></th>
-						<td><input id="wpia-temperature" type="number" min="0" max="2" step="0.01" name="<?php echo esc_attr( self::CONFIG_OPTION ); ?>[temperature]" value="<?php echo esc_attr( (string) ( $chatbot['temperature'] ?? '0.3' ) ); ?>" /></td>
+						<td>
+							<input id="wpia-temperature" type="number" min="0" max="2" step="0.01" aria-describedby="wpia-temperature-description" name="<?php echo esc_attr( self::CONFIG_OPTION ); ?>[temperature]" value="<?php echo esc_attr( (string) ( $chatbot['temperature'] ?? '0.3' ) ); ?>" />
+							<p class="description" id="wpia-temperature-description"><?php esc_html_e( 'Ignorée pour OpenAI et Anthropic : leurs modèles récents refusent ce paramètre.', 'plugin-wordpress-ia' ); ?></p>
+						</td>
 					</tr>
 					<tr><th><label for="wpia-api-key"><?php esc_html_e( 'Clé API', 'plugin-wordpress-ia' ); ?></label></th>
 						<td>

@@ -1,6 +1,6 @@
 # 013 – OpenAI : requêtes compatibles avec les modèles de raisonnement
 
-**Branche :** à créer · **Dépend de :** 0003, 008 · **Priorité :** moyenne (bloquant dès qu'un modèle GPT-6 est choisi)
+**Branche :** `39-openai-requêtes-compatibles-avec-les-modèles-de-raisonnement` · **Dépend de :** 0003, 008 · **À livrer avec ou après :** 015 (sinon une limite basse donne une réponse vide au lieu d'une erreur) · **Priorité :** moyenne (bloquant dès qu'un modèle GPT-6 est choisi)
 
 > Issue issue de la comparaison entre `documentation/api/*.md` et les classes `src/Service/Ia/Fournisseur/` (2026-11-27).
 
@@ -28,7 +28,7 @@ Un admin peut configurer n'importe quel modèle OpenAI actuel, de raisonnement o
 | Endpoint | On **garde** Chat Completions (`/chat/completions`). La migration vers l'API Responses est hors périmètre : elle apporterait l'historique côté OpenAI (`previous_response_id`, `store`), dont le plugin n'a pas besoin puisqu'il renvoie l'historique complet à chaque appel. |
 | `temperature` | **Plus jamais envoyée** à OpenAI, quel que soit le modèle. On ne cherche pas à détecter les modèles de raisonnement : les listes de modèles changent trop vite. |
 | Limite de sortie | `max_completion_tokens` à la place de `max_tokens`. |
-| `reasoning_effort` | Envoyé avec `'low'` (valeur que la doc conseille pour un chatbot de FAQ), **uniquement** si le nom du modèle commence par `gpt-5`, `gpt-6` ou `o` suivi d'un chiffre. Les autres modèles (`gpt-4o-mini`…) le refusent. |
+| `reasoning_effort` | Envoyé avec `'low'` (valeur que la doc conseille pour un chatbot de FAQ), **uniquement** si le nom du modèle commence par `gpt-5`, `gpt-6` ou `o` suivi d'un chiffre (casse ignorée), **sauf** les variantes `-chat` (`gpt-5-chat-latest`), qui ne raisonnent pas. Les autres modèles (`gpt-4o-mini`…) le refusent. |
 | Fournisseur personnalisé | Inchangé (`temperature` et `max_tokens`) : les serveurs compatibles OpenAI (vLLM, LM Studio, Ollama `/v1`) attendent souvent `max_tokens`. |
 | Admin | Sous le champ « Température », une description indique qu'elle est ignorée pour OpenAI et Anthropic. |
 | `max_tokens` trop bas | Avec un modèle de raisonnement, une limite basse peut produire une réponse vide (`finish_reason: "length"`). Ce cas est traité par [015](015-normaliseur-arret-et-erreurs.md). |
@@ -44,6 +44,7 @@ Un admin peut configurer n'importe quel modèle OpenAI actuel, de raisonnement o
 - Migrer vers l'API Responses.
 - Rendre l'effort de raisonnement réglable dans l'admin.
 - Changer le modèle OpenAI par défaut du catalogue.
+- Les variantes `-pro`, qui n'acceptent que l'effort `high`.
 
 ## Critères d'acceptation
 
@@ -54,4 +55,8 @@ Un admin peut configurer n'importe quel modèle OpenAI actuel, de raisonnement o
 
 ## Tests
 
-Dans `tests/run.php` : mettre à jour le test « openai request and normalized response » (paramètres envoyés), et ajouter un test pour `reasoning_effort` (`gpt-4o-mini`, `gpt-6.2-sol`, `o4-mini`) et un test de non-régression pour le fournisseur personnalisé.
+Dans `tests/run.php` :
+
+- mettre à jour le test « openai request and normalized response » (paramètres envoyés) ;
+- mettre à jour le test « generate() sends exactly the historical request body » : Mistral et le fournisseur personnalisé n'y dérivent plus des attentes d'OpenAI (ce test sert de non-régression pour le fournisseur personnalisé) ;
+- ajouter un test pour `reasoning_effort` (`gpt-4o-mini`, `gpt-4.1`, `gpt-6.2-sol`, `GPT-5`, `o4-mini`, `o3`, `gpt-5-chat-latest`, `omni-test`).
