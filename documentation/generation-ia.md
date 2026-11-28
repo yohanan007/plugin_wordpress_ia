@@ -20,7 +20,9 @@ $text = $result['content'];
 
 Le résultat comporte le texte (`content`), le modèle utilisé (`model`) et les
 compteurs de tokens connus (`usage.input_tokens`, `usage.output_tokens` et
-`usage.total_tokens`). Les compteurs inconnus valent `null`.
+`usage.total_tokens`). Les compteurs inconnus valent `null`. Une réponse coupée
+par la limite de tokens porte en plus `tronquee` (`true`) et `raison_arret`
+(voir [Réponses tronquées](#réponses-tronquées)).
 
 Un second argument optionnel `$contexte` précise l'identité utilisée par les
 limites de consommation : `visiteur` (identifiant déjà pseudonymisé, calculé par
@@ -185,15 +187,64 @@ Le fournisseur personnalisé pointé sur Ollama `/v1` n’envoie ni `num_ctx` ni
 
 ## Erreurs et confidentialité
 
-`generate()` retourne un `WP_Error` en cas d’erreur. Ses codes distinguent les
-erreurs de configuration, d’authentification, de réseau, de timeout, de réponse,
-de clé absente et de limite de sortie. Son message est générique et peut être
-présenté à l’utilisateur. Les journaux ne contiennent que le nom de fournisseur
-et le code d’erreur : ni prompt, ni réponse brute, ni URL ni clé.
+`generate()` et `generateChat()` retournent un `WP_Error` en cas d’erreur. Son
+message est générique et peut être présenté à l’utilisateur. Ses données
+(`status`, `provider_code`, `request_id`, `retry_after`) servent au journal et
+ne sont jamais renvoyées au navigateur.
 
-La réponse fournisseur est plafonnée à 1 Mio. Si l’API fournit un nombre de
-tokens de sortie supérieur à la limite demandée, la réponse est rejetée. Les
-fournisseurs sans compteur de tokens renvoient `null` pour cette mesure.
+### Codes d’erreur
+
+| Code | Cause | Chat public (statut, code) | Réservation (005) |
+|---|---|---|---|
+| `wpia_timeout` | Délai de réponse dépassé | 503 `wpia_service_unavailable` | Annulée |
+| `wpia_network_error` | Fournisseur injoignable | 503 `wpia_service_unavailable` | Annulée |
+| `wpia_authentication_error` | HTTP 401 ou 403 | 503 `wpia_service_unavailable` | Annulée |
+| `wpia_rate_limited` | HTTP 429 ; `retry_after` (secondes, max. 3600) si l’en-tête `retry-after` est numérique | 503 `wpia_service_busy`, « Le service est très sollicité… » | Annulée |
+| `wpia_provider_unavailable` | HTTP 503, ou 529 (surcharge Anthropic) | 503 `wpia_service_busy`, même message | Annulée |
+| `wpia_provider_error` | Autre statut hors 2xx, ou `finish_reason: "error"` (Mistral) | 503 `wpia_service_unavailable` | Annulée (HTTP), confirmée (2xx) |
+| `wpia_refusal` | HTTP 200 avec `stop_reason: "refusal"` (Anthropic) ou `finish_reason: "content_filter"` (OpenAI, personnalisé) | 422 `wpia_refusal`, « Le modèle n’a pas pu répondre à cette question. » | Confirmée (estimation) |
+| `wpia_invalid_response` | JSON invalide, structure inattendue ou réponse > 1 Mio | 503 `wpia_service_unavailable` | Confirmée (estimation) |
+| `wpia_empty_response` | Aucun texte, y compris une réponse tronquée vide | 503 `wpia_service_unavailable` | Confirmée (estimation) |
+| `wpia_missing_api_key`, `wpia_secret_error`, configuration | Configuration incomplète ou clé illisible | 503 `wpia_service_unavailable` | Pas de réservation |
+| `wpia_limit_reached` | Limite de consommation atteinte (005) | 429 `wpia_limit_reached` | Refusée |
+
+Il n’y a **pas** de nouvelle tentative automatique : la requête du visiteur est
+synchrone, et une nouvelle tentative doublerait l’attente et la réservation.
+
+### Réponses tronquées
+
+Les raisons d’arrêt `length` (OpenAI, Ollama), `max_tokens` (Anthropic),
+`model_length` (Mistral) et `model_context_window_exceeded` signalent une
+réponse coupée. Le texte partiel est **servi** (il a été facturé), avec
+`tronquee => true` et `raison_arret`, et une ligne `info` est journalisée. Le
+front n’affiche pas encore cette information.
+
+### Lire les journaux
+
+Les journaux (catégorie `api`) ne contiennent ni prompt, ni réponse, ni URL, ni
+clé, ni message d’erreur du fournisseur : celui d’OpenAI peut reprendre un
+morceau de la clé (« Incorrect API key provided: sk-… »). Seul un **code
+machine** est extrait du corps de l’erreur (`error.code`, puis `error.type`,
+puis `code`, puis `type`), ainsi que l’identifiant de requête (`x-request-id`
+pour OpenAI et Mistral, `request-id` pour Anthropic).
+
+```
+error  AI generation failed (anthropic, wpia_provider_error, HTTP 400, invalid_request_error, req_018abc).
+error  AI generation failed (openai, wpia_authentication_error, HTTP 401, invalid_api_key, req_0123…).
+error  AI generation failed (mistral, wpia_provider_error, HTTP 400, invalid_request_error, unknown_model).
+error  AI generation failed (ollama, wpia_provider_error, HTTP 404).
+error  AI generation failed (limits, wpia_limit_reached).
+info   Response truncated (anthropic, max_tokens).
+```
+
+Dans l’ordre : fournisseur, code du plugin, statut HTTP, code du fournisseur,
+identifiant de requête. Les trois derniers n’apparaissent que s’ils sont connus,
+et seulement pour un appel réel au fournisseur. L’identifiant de requête est à
+communiquer au support du fournisseur. Ollama renvoie un message libre : aucun
+code n’en est tiré.
+
+La réponse fournisseur est plafonnée à 1 Mio. Les fournisseurs sans compteur de
+tokens renvoient `null` pour cette mesure.
 Une ancienne clé stockée en clair est refusée par le service : réenregistrez la
 configuration depuis l’administration pour que `CompteApiRepository` la chiffre.
 
@@ -217,5 +268,6 @@ php tests/run.php
 ```
 
 Elle couvre les cinq formats de requête (corps identique à l'ancien pour un seul message, historique, troncature, fusion des rôles), la normalisation des succès et les
-erreurs réseau, timeout, authentification, structure/JSON, contenu vide,
-limite de sortie et absence de clé.
+erreurs réseau, timeout, authentification, structure/JSON, contenu vide et
+absence de clé, ainsi que les raisons d'arrêt (troncature, refus), les statuts
+429, 503 et 529 et le contenu des journaux d'erreur (issue 015).

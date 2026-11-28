@@ -180,7 +180,7 @@ class AiGenerationService {
 		$provider = $this->getProvider( $config['provider'] );
 		$response = $provider->generate( $config['url'], $api_key, $parametres );
 
-		$result = $this->normalizer->normalize( $config['provider'], $response, $config['model'], $config['max_tokens'] );
+		$result = $this->normalizer->normalize( $config['provider'], $response, $config['model'] );
 		if ( is_wp_error( $result ) ) {
 			// Une réponse 2xx a été facturée même si elle est inexploitable :
 			// l'estimation est conservée. Sinon (réseau, 4xx, 5xx), on libère.
@@ -194,6 +194,10 @@ class AiGenerationService {
 
 		$this->limiter->confirmer( $reservation, $result['usage']['total_tokens'] );
 
+		if ( ! empty( $result['tronquee'] ) ) {
+			$this->logTruncation( $config['provider'], (string) ( $result['raison_arret'] ?? '' ) );
+		}
+
 		// Contrôle de sortie, avant tout retour (donc avant toute mise en cache, 011).
 		// Les tokens ont été facturés : ils restent comptés même si la réponse est remplacée.
 		$controle = ( new OutputGuard() )->controler( $result['content'], $config['chatbot'] );
@@ -204,6 +208,25 @@ class AiGenerationService {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Réponse coupée par la limite de tokens : servie, mais signalée à l'admin.
+	 */
+	private function logTruncation( string $provider, string $raison ): void {
+		if ( null === $this->wpdb ) {
+			return;
+		}
+
+		try {
+			( new LogRepository( $this->wpdb ) )->create(
+				'info',
+				'api',
+				'Response truncated (' . sanitize_key( $provider ) . ', ' . sanitize_key( $raison ) . ').'
+			);
+		} catch ( RuntimeException $exception ) {
+			error_log( 'WPIA: unable to log a truncated AI response.' );
+		}
 	}
 
 	/**
@@ -485,11 +508,25 @@ class AiGenerationService {
 		$provider = in_array( $provider, array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom', 'configuration', 'limits' ), true )
 			? $provider
 			: 'configuration';
-		$code = sanitize_key( $error->get_error_code() );
+		$details = array( $provider, sanitize_key( $error->get_error_code() ) );
+
+		// Statut HTTP, code machine et identifiant de requête : seulement pour un vrai
+		// fournisseur (wpia_limit_reached porte aussi status => 429, sans appel HTTP).
+		$data = $error->get_error_data();
+		if ( is_array( $data ) && ! in_array( $provider, array( 'configuration', 'limits' ), true ) ) {
+			if ( isset( $data['status'] ) && is_int( $data['status'] ) && $data['status'] > 0 ) {
+				$details[] = 'HTTP ' . $data['status'];
+			}
+			foreach ( array( 'provider_code', 'request_id' ) as $cle ) {
+				if ( isset( $data[ $cle ] ) && is_string( $data[ $cle ] ) && 1 === preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $data[ $cle ] ) ) {
+					$details[] = $data[ $cle ];
+				}
+			}
+		}
 
 		if ( null !== $this->wpdb ) {
 			try {
-				( new LogRepository( $this->wpdb ) )->create( 'error', 'api', 'AI generation failed (' . $provider . ', ' . $code . ').' );
+				( new LogRepository( $this->wpdb ) )->create( 'error', 'api', 'AI generation failed (' . implode( ', ', $details ) . ').' );
 			} catch ( RuntimeException $exception ) {
 				error_log( 'WPIA: unable to write a sanitized AI generation log.' );
 			}
