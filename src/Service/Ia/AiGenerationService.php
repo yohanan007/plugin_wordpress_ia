@@ -12,6 +12,7 @@ use WPIA\Service\Ia\Fournisseur\AbstractProvider;
 use WPIA\Service\Ia\Fournisseur\AnthropicProvider;
 use WPIA\Service\Ia\Fournisseur\CustomProvider;
 use WPIA\Service\Ia\Fournisseur\MistralProvider;
+use WPIA\Service\Ia\Fournisseur\OllamaContextSize;
 use WPIA\Service\Ia\Fournisseur\OllamaProvider;
 use WPIA\Service\Ia\Fournisseur\OpenAiProvider;
 use WPIA\Repository\LimiteUtilisationRepository;
@@ -163,19 +164,21 @@ class AiGenerationService {
 			return $this->logFailure( 'limits', $reservation );
 		}
 
-		$provider = $this->getProvider( $config['provider'] );
-		$response = $provider->generate(
-			$config['url'],
-			$api_key,
-			array(
-				'model'       => $config['model'],
-				'systeme'     => $systeme,
-				'messages'    => $conversation,
-				'temperature' => $config['temperature'],
-				'max_tokens'  => $config['max_tokens'],
-				'timeout'     => $config['timeout'],
-			)
+		$parametres = array(
+			'model'       => $config['model'],
+			'systeme'     => $systeme,
+			'messages'    => $conversation,
+			'temperature' => $config['temperature'],
+			'max_tokens'  => $config['max_tokens'],
+			'timeout'     => $config['timeout'],
 		);
+		if ( 'ollama' === $config['provider'] ) {
+			$parametres['num_ctx'] = OllamaContextSize::calculer( AdminSettings::get(), $config['max_tokens'] );
+			$this->logOllamaOverflow( $estimation, $parametres['num_ctx'] );
+		}
+
+		$provider = $this->getProvider( $config['provider'] );
+		$response = $provider->generate( $config['url'], $api_key, $parametres );
 
 		$result = $this->normalizer->normalize( $config['provider'], $response, $config['model'], $config['max_tokens'] );
 		if ( is_wp_error( $result ) ) {
@@ -201,6 +204,26 @@ class AiGenerationService {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Ollama tronque sans erreur un prompt plus long que num_ctx : on le signale
+	 * dans le journal, avec les seuls nombres de tokens.
+	 */
+	private function logOllamaOverflow( int $estimation, int $num_ctx ): void {
+		if ( null === $this->wpdb || ! OllamaContextSize::depasse( $estimation, $num_ctx ) ) {
+			return;
+		}
+
+		try {
+			( new LogRepository( $this->wpdb ) )->create(
+				'warning',
+				'ollama',
+				'Estimated prompt (' . $estimation . ' tokens) may exceed num_ctx (' . $num_ctx . '): Ollama truncates without error.'
+			);
+		} catch ( RuntimeException $exception ) {
+			error_log( 'WPIA: unable to log the Ollama context overflow.' );
+		}
 	}
 
 	/**

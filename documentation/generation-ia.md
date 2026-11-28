@@ -113,7 +113,7 @@ Paramètres envoyés par fournisseur :
 | OpenAI | non envoyée | `max_completion_tokens` | `reasoning_effort: "low"` si modèle de raisonnement |
 | Mistral | `temperature` | `max_tokens` | `reasoning_effort: "none"` |
 | Anthropic | non envoyée | `max_tokens` | cache du prompt système |
-| Ollama | `options.temperature` | `options.num_predict` | `stream: false` |
+| Ollama | `options.temperature` | `options.num_predict` | `stream: false`, `keep_alive: "30m"`, `options.num_ctx` |
 | Personnalisé | `temperature` | `max_tokens` | — |
 
 OpenAI ne reçoit jamais `temperature` : les modèles de raisonnement (GPT-5,
@@ -138,6 +138,50 @@ Le modèle Anthropic proposé par défaut est `claude-haiku-5-5`. Il ne sert qu�
 préremplir le champ « Modèle » : un chatbot déjà enregistré garde son modèle.
 Si un ancien chatbot Anthropic utilise encore `claude-3-5-haiku-latest`
 (retiré), remplacez le modèle dans l’administration.
+
+### Ollama : taille de contexte et maintien en mémoire
+
+Ollama **tronque sans erreur** un prompt plus long que sa taille de contexte
+(`options.num_ctx`), et sa valeur par défaut (quelques milliers de tokens) est
+vite dépassée par les règles, les documents et l’historique. Le plugin envoie
+donc toujours `num_ctx`, calculé par `OllamaContextSize` à partir des réglages,
+pas du prompt réel :
+
+```
+besoin  = context_token_budget + prompt_admin_max_tokens
+        + history_token_budget (si l’historique est activé)
+        + max_message_length / 3 + 1000 (règles, cadrage)
+        + limite de sortie du chatbot (num_ctx contient aussi la réponse)
+num_ctx = besoin × 1,25, arrondi au multiple de 4096 supérieur,
+          borné entre 2048 et 131072
+```
+
+Le facteur 1,25 compense l’estimation à 4 caractères par token, optimiste pour
+le français. Avec les réglages par défaut et une limite de sortie de 1024,
+`num_ctx` vaut 16384. Ollama recharge le modèle quand `num_ctx` change :
+l’arrondi évite qu’une petite modification de réglage provoque un rechargement,
+et la valeur ne change jamais d’une requête à l’autre.
+
+La mémoire nécessaire augmente avec `num_ctx` (cache KV) : compter de l’ordre
+de 1 à 2 Go pour 16k tokens avec un modèle de 7-8B, davantage pour un gros
+modèle. Si la machine manque de mémoire, baissez les budgets de documents et
+d’historique, ou imposez une valeur avec le filtre :
+
+```php
+add_filter( 'wpia_ollama_num_ctx', static fn( int $calcule, array $reglages ): int => 8192, 10, 2 );
+```
+
+La valeur filtrée est validée (entier, sinon la valeur calculée est gardée) et
+bornée entre 2048 et 131072. Quand l’estimation d’une requête × 1,25 dépasse
+`num_ctx`, un avertissement est écrit dans le journal (catégorie `ollama`, avec
+les seuls nombres de tokens) : la réponse risque d’ignorer le début du prompt.
+
+`keep_alive: "30m"` garde le modèle chargé 30 minutes après la dernière
+question (5 minutes par défaut chez Ollama), ce qui évite le temps de
+chargement entre deux questions. Ce réglage n’est pas modifiable.
+
+Le fournisseur personnalisé pointé sur Ollama `/v1` n’envoie ni `num_ctx` ni
+`keep_alive` : utilisez le fournisseur Ollama.
 
 ## Erreurs et confidentialité
 
