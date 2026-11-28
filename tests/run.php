@@ -146,8 +146,10 @@ function get_current_user_id(): int {
 	return (int) ( $GLOBALS['wpia_user_id'] ?? 0 );
 }
 
-function apply_filters( string $hook, $value ) {
-	return $value;
+function apply_filters( string $hook, $value, ...$args ) {
+	$callback = $GLOBALS['wpia_filters'][ $hook ] ?? null;
+
+	return is_callable( $callback ) ? $callback( $value, ...$args ) : $value;
 }
 
 function wp_unslash( $value ) {
@@ -438,6 +440,12 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 			assertSameValue( 64, array_key_exists( $type, $token_caps ) ? $token_caps[ $type ] : $payload['max_tokens'], $type . ' token cap' );
 			if ( 'openai' === $type ) {
 				assertTrue( ! array_key_exists( 'max_tokens', $payload ), 'openai must not send max_tokens' );
+			}
+			if ( 'ollama' === $type ) {
+				assertSameValue( '30m', $payload['keep_alive'] ?? null, 'ollama keep_alive' );
+				assertTrue( is_int( $payload['options']['num_ctx'] ?? null ), 'ollama num_ctx' );
+			} else {
+				assertTrue( ! array_key_exists( 'keep_alive', $payload ) && ! str_contains( $capture['args']['body'], 'num_ctx' ), $type . ' must not send keep_alive nor num_ctx' );
 			}
 			assertTrue( ! str_contains( $capture['args']['body'], 'test-secret-never-log' ), $type . ' must not include the secret in the body' );
 
@@ -1383,7 +1391,7 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 				'mistral'   => $chat_compatible + array( 'reasoning_effort' => 'none' ),
 				'custom'    => $chat_compatible,
 				'anthropic' => array( 'model' => 'test-model', 'max_tokens' => 80, 'messages' => array( $user ), 'system' => 'Réponds brièvement.' ),
-				'ollama'    => array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'stream' => false, 'options' => array( 'temperature' => 0.4, 'num_predict' => 80 ) ),
+				'ollama'    => array( 'model' => 'test-model', 'messages' => array( $system, $user ), 'stream' => false, 'keep_alive' => '30m', 'options' => array( 'temperature' => 0.4, 'num_predict' => 80, 'num_ctx' => 12288 ) ),
 			);
 			assertSameValue( json_encode( $expected[ $type ], JSON_UNESCAPED_UNICODE ), $capture->body, $type . ' body' );
 		}
@@ -1402,6 +1410,69 @@ foreach ( array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom' ) as $type
 		}
 	);
 }
+
+$run(
+	'ollama: num_ctx is derived from the settings, rounded and bounded',
+	static function (): void {
+		$defaults = WPIA\Admin\AdminSettings::defaults();
+		$size     = static fn( array $overrides, int $max_tokens = 1024 ): int => WPIA\Service\Ia\Fournisseur\OllamaContextSize::calculer( array_merge( $defaults, $overrides ), $max_tokens );
+
+		assertSameValue( 16384, $size( array() ), 'default settings' );
+		assertSameValue( 12288, $size( array( 'history_enabled' => 0 ) ), 'history disabled' );
+		assertSameValue( 131072, $size( array( 'context_token_budget' => 100000, 'history_token_budget' => 20000 ), 128000 ), 'upper bound' );
+		assertSameValue( 0, $size( array() ) % WPIA\Service\Ia\Fournisseur\OllamaContextSize::PALIER, 'rounded to the step' );
+		assertSameValue( $size( array() ), $size( array( 'context_token_budget' => 6100 ) ), 'a small change keeps the same value' );
+	}
+);
+
+$run(
+	'ollama: wpia_ollama_num_ctx filter is validated and bounded',
+	static function (): void {
+		$defaults = WPIA\Admin\AdminSettings::defaults();
+		// Les clés numériques deviennent des entiers : la chaîne numérique est testée à part.
+		$cases    = array( 20000 => 20000, 100 => 2048, 999999 => 131072, 'abc' => 16384, ' 4096x' => 16384 );
+		$recu     = null;
+		try {
+			foreach ( $cases as $filtre => $attendu ) {
+				$GLOBALS['wpia_filters']['wpia_ollama_num_ctx'] = static function ( $valeur, $reglages ) use ( $filtre, &$recu ) {
+					$recu = array( $valeur, $reglages['context_token_budget'] );
+					return $filtre;
+				};
+				assertSameValue( $attendu, WPIA\Service\Ia\Fournisseur\OllamaContextSize::calculer( $defaults, 1024 ), 'filter ' . var_export( $filtre, true ) );
+				assertSameValue( array( 16384, 6000 ), $recu, 'filter receives the computed value and the settings' );
+			}
+			$GLOBALS['wpia_filters']['wpia_ollama_num_ctx'] = static fn() => '32768';
+			assertSameValue( 32768, WPIA\Service\Ia\Fournisseur\OllamaContextSize::calculer( $defaults, 1024 ), 'numeric string filter' );
+			$GLOBALS['wpia_filters']['wpia_ollama_num_ctx'] = static fn() => null;
+			assertSameValue( 16384, WPIA\Service\Ia\Fournisseur\OllamaContextSize::calculer( $defaults, 1024 ), 'filter returning null' );
+		} finally {
+			unset( $GLOBALS['wpia_filters']['wpia_ollama_num_ctx'] );
+		}
+	}
+);
+
+$run(
+	'ollama: a prompt that may exceed num_ctx is logged without content',
+	static function () use ( $cipher ): void {
+		$capture = chatFixture( 'ollama' );
+		$GLOBALS['wpdb']->logs = array();
+		assertTrue( ! is_wp_error( service( $cipher )->generate( 'Bonjour' ) ), 'small prompt should succeed' );
+		assertSameValue( array(), array_values( array_filter( $GLOBALS['wpdb']->logs, static fn( array $log ): bool => 'ollama' === $log['categorie'] ) ), 'no warning for a small prompt' );
+
+		$GLOBALS['wpdb']->rows['chatbot'][1]['system_prompt'] = str_repeat( 'secret ', 1200 );
+		$GLOBALS['wpia_filters']['wpia_ollama_num_ctx']        = static fn() => 2048;
+		try {
+			assertTrue( ! is_wp_error( service( $cipher )->generate( 'Bonjour' ) ), 'long prompt is still sent' );
+		} finally {
+			unset( $GLOBALS['wpia_filters']['wpia_ollama_num_ctx'] );
+		}
+		assertSameValue( 2048, $capture->payload['options']['num_ctx'], 'filtered num_ctx is sent' );
+		$warnings = array_values( array_filter( $GLOBALS['wpdb']->logs, static fn( array $log ): bool => 'ollama' === $log['categorie'] ) );
+		assertSameValue( 1, count( $warnings ), 'one overflow warning' );
+		assertSameValue( 'warning', $warnings[0]['niveau'], 'warning level' );
+		assertTrue( str_contains( $warnings[0]['message'], 'num_ctx (2048)' ) && ! str_contains( $warnings[0]['message'], 'secret' ), 'warning holds numbers only' );
+	}
+);
 
 $run(
 	'openai: reasoning_effort is sent only to reasoning models',
@@ -2516,5 +2587,5 @@ $run(
 	}
 );
 
-assertSameValue( 114, $tests, 'total passing test count' );
+assertSameValue( 117, $tests, 'total passing test count' );
 echo "All {$tests} tests passed.\n";
