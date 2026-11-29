@@ -34,6 +34,10 @@ register_deactivation_hook(
 	array( WPIA\Infrastructure\PluginActivator::class, 'deactivate' )
 );
 
+// Suppression d'un site du réseau : ses tables wpia_* et son dossier de documents.
+add_filter( 'wpmu_drop_tables', array( WPIA\Infrastructure\Uninstaller::class, 'filterDropTables' ), 10, 2 );
+add_action( 'wp_uninitialize_site', array( WPIA\Infrastructure\Uninstaller::class, 'onUninitializeSite' ), 5 );
+
 add_action(
 	'plugins_loaded',
 	static function (): void {
@@ -51,5 +55,6 @@ add_action(
 		( new WPIA\Service\LogRetentionManager() )->register();
 		( new WPIA\Service\Usage\UsageRetentionManager() )->register();
 		( new WPIA\Front\PublicChatController() )->register();
+		( new WPIA\Service\PrivacyPolicy() )->register();
 	}
 );

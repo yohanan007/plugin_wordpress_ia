@@ -18,6 +18,7 @@ use WPIA\Domain\ChatbotDocument;
 use WPIA\Service\Document\ContextBudget;
 use WPIA\Service\Document\DocumentIndexer;
 use WPIA\Service\Document\DocumentStorage;
+use WPIA\Service\Securite\KeyFingerprint;
 use WPIA\Service\Securite\SecretCipher;
 use WPIA\Service\Prompt\CadrageValidator;
 use WPIA\Service\Prompt\TokenEstimator;
@@ -27,13 +28,14 @@ use WPIA\Service\Usage\UsageLimiter;
  * Back-office du plugin : menus, pages d'administration et actions des formulaires.
  *
  * Plan du fichier :
- * 1. Enregistrement des hooks : register(), registerSettings(), registerMenus(), enqueueAssets().
+ * 1. Enregistrement des hooks : register(), renderKeyNotices(), registerSettings(), registerMenus(), enqueueAssets().
  * 2. Pages (affichage seul) : renderDashboard(), renderDocuments(), renderAIConfiguration(),
  *    renderSecurity(), renderLogs(), renderAlerts().
  * 3. Enregistrement de la configuration IA : sanitizeAIConfiguration(), appelée par
  *    l'API Settings de WordPress à la soumission du formulaire « Configuration IA ».
  * 4. Actions admin-post (formulaires POST) : testAIConnection(), uploadDocument(),
- *    deleteDocument(), reindexDocument(), moveDocument(), assignDocument(), deleteLog().
+ *    deleteDocument(), reindexDocument(), moveDocument(), assignDocument(), deleteLog(),
+ *    acknowledgeKeyChange().
  * 5. Utilitaires privés : droits, lecture de la configuration, journalisation,
  *    redirection, messages et petits formulaires réutilisés par les pages.
  *
@@ -49,7 +51,7 @@ use WPIA\Service\Usage\UsageLimiter;
  */
 class AdminController {
 	/** Option qui stocke les identifiants de la configuration active (jamais de secret). */
-	private const CONFIG_OPTION = 'wpia_active_configuration';
+	public const CONFIG_OPTION = 'wpia_active_configuration';
 
 	// Slugs des pages d'administration (paramètre `page` de admin.php).
 	private const PAGE_DASHBOARD = 'wpia-dashboard';
@@ -80,6 +82,39 @@ class AdminController {
 		add_action( 'admin_post_wpia_assign_document', array( $this, 'assignDocument' ) );
 		add_action( 'admin_post_wpia_set_document_role', array( $this, 'setDocumentRole' ) );
 		add_action( 'admin_post_wpia_delete_log', array( $this, 'deleteLog' ) );
+		add_action( 'admin_post_wpia_acknowledge_key_change', array( $this, 'acknowledgeKeyChange' ) );
+		add_action( 'admin_notices', array( $this, 'renderKeyNotices' ) );
+	}
+
+	/**
+	 * Notices globales sur la clé de chiffrement : constante invalide, ou clé
+	 * différente de celle dont l'empreinte a été enregistrée. Enregistre
+	 * l'empreinte à la première utilisation.
+	 */
+	public function renderKeyNotices(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		$cipher = new SecretCipher();
+		if ( $cipher->hasInvalidConstant() ) {
+			printf(
+				'<div class="notice notice-error"><p>%s</p></div>',
+				esc_html__( 'IA Chatbot : la constante WPIA_ENCRYPTION_KEY de wp-config.php fait moins de 32 caractères. Le chiffrement est désactivé : aucune clé API ne peut être enregistrée ni utilisée tant qu’elle n’est pas corrigée.', 'plugin-wordpress-ia' )
+			);
+			return;
+		}
+
+		if ( KeyFingerprint::STATUS_CHANGED !== ( new KeyFingerprint( $cipher ) )->check() ) {
+			return;
+		}
+
+		printf(
+			'<div class="notice notice-warning"><p>%1$s <a href="%2$s">%3$s</a></p></div>',
+			esc_html__( 'IA Chatbot : la clé de chiffrement a changé (sels WordPress ou constante WPIA_ENCRYPTION_KEY). La clé API et les documents chiffrés avec l’ancienne clé sont illisibles.', 'plugin-wordpress-ia' ),
+			esc_url( admin_url( 'admin.php?page=' . self::PAGE_SECURITY ) ),
+			esc_html__( 'Voir la procédure de reprise', 'plugin-wordpress-ia' )
+		);
 	}
 
 	/**
@@ -96,12 +131,14 @@ class AdminController {
 	}
 
 	/**
-	 * Déclare les deux groupes de réglages : les limites et alertes (AdminSettings)
-	 * et la configuration IA, dont la validation et l'écriture en base sont faites
-	 * par sanitizeAIConfiguration().
+	 * Déclare les deux groupes de réglages : les limites et alertes (AdminSettings,
+	 * avec la désinstallation d'UninstallSettings dans le même formulaire) et la
+	 * configuration IA, dont la validation et l'écriture en base sont faites par
+	 * sanitizeAIConfiguration().
 	 */
 	public function registerSettings(): void {
 		( new AdminSettings() )->register();
+		( new UninstallSettings() )->register();
 		register_setting(
 			'wpia_ai_settings_group',
 			self::CONFIG_OPTION,
@@ -684,20 +721,59 @@ class AdminController {
 		$configuration = $this->getConfigurationRows();
 		$stored_key    = isset( $configuration['account']['api_key'] ) && '' !== $configuration['account']['api_key'];
 		$encrypted     = $stored_key && $cipher->isEncrypted( (string) $configuration['account']['api_key'] );
+		$key_status    = ( new KeyFingerprint( $cipher ) )->check();
+		if ( $cipher->isAvailable() ) {
+			$availability = __( 'Disponible (AES-256-GCM)', 'plugin-wordpress-ia' );
+		} elseif ( $cipher->hasInvalidConstant() ) {
+			$availability = __( 'Indisponible : la constante WPIA_ENCRYPTION_KEY fait moins de 32 caractères', 'plugin-wordpress-ia' );
+		} else {
+			$availability = __( 'Indisponible : OpenSSL ou clé WordPress absente', 'plugin-wordpress-ia' );
+		}
 		?>
 		<div class="wrap wpia-admin">
 			<h1><?php esc_html_e( 'Sécurité', 'plugin-wordpress-ia' ); ?></h1>
 			<?php $this->renderNotice(); ?>
 			<table class="widefat striped"><tbody>
-				<tr><th><?php esc_html_e( 'Chiffrement des clés API', 'plugin-wordpress-ia' ); ?></th><td><?php echo $cipher->isAvailable() ? esc_html__( 'Disponible (AES-256-GCM)', 'plugin-wordpress-ia' ) : esc_html__( 'Indisponible : OpenSSL ou clé WordPress absente', 'plugin-wordpress-ia' ); ?></td></tr>
+				<tr><th><?php esc_html_e( 'Chiffrement des clés API', 'plugin-wordpress-ia' ); ?></th><td><?php echo esc_html( $availability ); ?></td></tr>
+				<tr><th><?php esc_html_e( 'Origine de la clé', 'plugin-wordpress-ia' ); ?></th><td><?php echo esc_html( self::keyOriginLabel( $cipher ) ); ?></td></tr>
+				<tr><th><?php esc_html_e( 'Contrôle de la clé', 'plugin-wordpress-ia' ); ?></th><td>
+					<?php if ( KeyFingerprint::STATUS_CHANGED === $key_status ) : ?>
+						<p><?php esc_html_e( 'La clé a changé depuis son dernier contrôle. Pour reprendre : ressaisissez la clé API dans « Configuration IA », supprimez et réimportez les documents (leurs fichiers chiffrés sont illisibles), puis confirmez ci-dessous.', 'plugin-wordpress-ia' ); ?></p>
+						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+							<input type="hidden" name="action" value="wpia_acknowledge_key_change" />
+							<?php wp_nonce_field( 'wpia_acknowledge_key_change' ); ?>
+							<button class="button" type="submit"><?php esc_html_e( 'J’ai repris mes secrets avec la nouvelle clé', 'plugin-wordpress-ia' ); ?></button>
+						</form>
+					<?php elseif ( KeyFingerprint::STATUS_OK === $key_status ) : ?>
+						<?php esc_html_e( 'Inchangée depuis son premier contrôle', 'plugin-wordpress-ia' ); ?>
+					<?php else : ?>
+						<?php esc_html_e( 'Impossible : le chiffrement est indisponible', 'plugin-wordpress-ia' ); ?>
+					<?php endif; ?>
+				</td></tr>
 				<tr><th><?php esc_html_e( 'Clé enregistrée', 'plugin-wordpress-ia' ); ?></th><td><?php echo ! $stored_key ? esc_html__( 'Aucune', 'plugin-wordpress-ia' ) : ( $encrypted ? esc_html__( 'Chiffrée', 'plugin-wordpress-ia' ) : esc_html__( 'Ancienne valeur non chiffrée — enregistrez la configuration pour la migrer', 'plugin-wordpress-ia' ) ); ?></td></tr>
 				<tr><th><?php esc_html_e( 'Documents', 'plugin-wordpress-ia' ); ?></th><td><?php esc_html_e( 'Chiffrés sur disque et servis uniquement après lecture côté serveur.', 'plugin-wordpress-ia' ); ?></td></tr>
 				<tr><th><?php esc_html_e( 'Accès aux réglages', 'plugin-wordpress-ia' ); ?></th><td><?php esc_html_e( 'Restreint aux utilisateurs disposant de la capacité manage_options.', 'plugin-wordpress-ia' ); ?></td></tr>
 			</tbody></table>
-			<p><?php esc_html_e( 'La clé de chiffrement est dérivée des salts AUTH_KEY et SECURE_AUTH_KEY. Leur rotation rend les secrets et les documents déjà chiffrés illisibles ; sauvegardez vos clés WordPress et prévoyez une migration avant toute rotation.', 'plugin-wordpress-ia' ); ?></p>
+			<p><?php esc_html_e( 'La clé de chiffrement est dérivée de la constante WPIA_ENCRYPTION_KEY si elle est définie dans wp-config.php (32 caractères minimum), sinon des sels AUTH_KEY et SECURE_AUTH_KEY. Changer l’une ou l’autre, y compris passer des sels à la constante, rend la clé API et les documents déjà chiffrés illisibles. Une sauvegarde de la base ne sert à rien sans la même clé : sauvegardez aussi wp-config.php.', 'plugin-wordpress-ia' ); ?></p>
 			<p><?php esc_html_e( 'Le chiffrement ne peut pas être désactivé depuis cette interface afin d’éviter le stockage accidentel de clés en clair.', 'plugin-wordpress-ia' ); ?></p>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Libellé « Origine de la clé » de la page Sécurité : précise quand la source
+	 * en place est inutilisable, pour ne pas laisser croire que la clé est valide.
+	 */
+	public static function keyOriginLabel( SecretCipher $cipher ): string {
+		if ( SecretCipher::SOURCE_CONSTANT === $cipher->keySource() ) {
+			return $cipher->hasInvalidConstant()
+				? __( 'Constante WPIA_ENCRYPTION_KEY (wp-config.php), inutilisable : moins de 32 caractères', 'plugin-wordpress-ia' )
+				: __( 'Constante WPIA_ENCRYPTION_KEY (wp-config.php)', 'plugin-wordpress-ia' );
+		}
+
+		return $cipher->isAvailable()
+			? __( 'Sels WordPress AUTH_KEY et SECURE_AUTH_KEY', 'plugin-wordpress-ia' )
+			: __( 'Sels WordPress AUTH_KEY et SECURE_AUTH_KEY, inutilisables : absents, trop courts ou laissés à leur valeur par défaut', 'plugin-wordpress-ia' );
 	}
 
 	/**
@@ -809,6 +885,7 @@ class AdminController {
 			<h1><?php esc_html_e( 'Limites et alerte token', 'plugin-wordpress-ia' ); ?></h1>
 			<?php $this->renderNotice(); ?>
 			<?php settings_errors( AdminSettings::OPTION_NAME ); ?>
+			<?php settings_errors( UninstallSettings::OPTION_NAME ); ?>
 			<?php
 			$usage      = $this->getSiteUsage();
 			$last_alert = get_option( UsageLimiter::ALERT_OPTION, '' );
@@ -1392,6 +1469,21 @@ class AdminController {
 		$this->redirect( self::PAGE_LOGS, 'log_deleted' );
 	}
 
+	/**
+	 * L'admin confirme avoir repris ses secrets après un changement de clé :
+	 * l'empreinte de la clé courante remplace l'ancienne.
+	 */
+	public function acknowledgeKeyChange(): void {
+		$this->authorize();
+		check_admin_referer( 'wpia_acknowledge_key_change' );
+
+		if ( ! ( new KeyFingerprint() )->record() ) {
+			$this->redirect( self::PAGE_SECURITY, 'encryption_unavailable' );
+		}
+		$this->log( 'info', 'security', 'The administrator acknowledged an encryption key change.' );
+		$this->redirect( self::PAGE_SECURITY, 'key_acknowledged' );
+	}
+
 	/* =====================================================================
 	 * 5. Utilitaires privés
 	 * ===================================================================== */
@@ -1635,6 +1727,7 @@ class AdminController {
 			'log_deleted'              => array( 'success', __( 'Journal supprimé.', 'plugin-wordpress-ia' ) ),
 			'log_not_found'            => array( 'error', __( 'Journal introuvable.', 'plugin-wordpress-ia' ) ),
 			'log_delete_failed'        => array( 'error', __( 'Le journal n’a pas pu être supprimé.', 'plugin-wordpress-ia' ) ),
+			'key_acknowledged'         => array( 'success', __( 'La nouvelle clé de chiffrement est enregistrée comme référence.', 'plugin-wordpress-ia' ) ),
 		);
 		if ( isset( $messages[ $notice ] ) ) {
 			printf(

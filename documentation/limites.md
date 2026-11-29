@@ -26,8 +26,12 @@ de nouvelles lignes : aucune tâche cron n'est nécessaire pour la remise à zé
 ## Identification des visiteurs
 
 - Utilisateur connecté : `u:<ID>`.
-- Visiteur anonyme : `ip:` + `HMAC-SHA256( IP, clé )`. La clé est dérivée des
-  sels WordPress par HKDF (contexte `wpia-ip-v1`). **L'IP en clair n'est jamais
+- Visiteur anonyme : `ip:` + `HMAC-SHA256( IP, clé )`. La clé est dérivée par
+  HKDF (contexte `wpia-ip-v1`) de la constante `WPIA_ENCRYPTION_KEY` ou, à
+  défaut, des sels WordPress (voir [securite.md](securite.md)). Sans clé
+  disponible, aucun identifiant ne peut être calculé : la demande d'un visiteur
+  anonyme est refusée (503, `wpia_usage_unavailable`) plutôt que de passer sans
+  quota visiteur. **L'IP en clair n'est jamais
   stockée.** Les adresses IPv6 sont comptées par préfixe /64, car les adresses
   temporaires changent au sein d'un même /64.
 - Seul `REMOTE_ADDR` est lu. `X-Forwarded-For` est ignoré car falsifiable.

@@ -6,7 +6,7 @@ use WPIA\Admin\AdminSettings;
 use WPIA\Repository\LogRepository;
 
 class LogRetentionManager {
-	private const HOOK = 'wpia_purge_logs';
+	public const HOOK = 'wpia_purge_logs';
 
 	public function register(): void {
 		add_filter( 'cron_schedules', array( $this, 'addSchedules' ) );
