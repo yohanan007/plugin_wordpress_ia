@@ -25,7 +25,7 @@ Acceptation : tests de persistance, isolation entre sessions, chiffrement et err
 - **Session** : stocker le hash du jeton, jamais le jeton.
 - **Rétention** : index manquant sur `date_derniere_activite` ; `MigrationManager` ne fait que `dbDelta` (pas de migration de données).
 - **`nb_messages`** dénormalisé → mise à jour transactionnelle.
-- **Tests** : le faux `wpdb` de `tests/run.php` ne gère pas ces tables.
+- **Tests** : le faux `wpdb` (`tests/Support/wordpress.php`) ne gère pas ces tables.
 - Pas de `uninstall.php` (hors périmètre, à prévoir).
 
 ### Plan
@@ -131,4 +131,4 @@ Permettre à l'admin, s'il le souhaite, de relire les échanges de son chatbot, 
 
 ### Tests
 
-Étendre le faux `wpdb` de `tests/run.php` aux tables `wpia_conversation` et `wpia_message`, puis couvrir chaque critère ci-dessus.
+Étendre le faux `wpdb` (`tests/Support/wordpress.php`, ou une doublure dans `tests/Doubles/`) aux tables `wpia_conversation` et `wpia_message`, puis couvrir chaque critère ci-dessus.

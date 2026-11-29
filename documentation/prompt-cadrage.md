@@ -147,8 +147,8 @@ Pour modifier une règle :
 1. Modifier le texte dans `PromptBuilder`.
 2. Incrémenter `PromptBuilder::VERSION`.
 3. Lancer `php tests/run.php` : le test de l'empreinte échoue (c'est voulu).
-4. Mettre à jour la paire `array( version, empreinte )` dans `tests/run.php`,
-   à côté de `empreintePrompt()`, avec la nouvelle version et la nouvelle
+4. Mettre à jour la paire `array( version, empreinte )` dans
+   `tests/Unit/Service/Prompt/PromptBuilderTest.php`, à côté de `empreintePrompt()`, avec la nouvelle version et la nouvelle
    empreinte.
 
 L'empreinte couvre 3 tons × 3 langues × avec et sans document. Si vous ajoutez un
@@ -162,7 +162,7 @@ php tests/run.php
 
 Le lanceur est maison (`$run( nom, fn )`, `assertTrue`, `assertSameValue`) et
 se termine par une assertion sur le **nombre** de tests : ajoutez un test, mettez
-ce nombre à jour. Ces classes n'ont pas besoin de `ABSPATH`.
+à jour `EXPECTED_TESTS` dans `tests/run.php`. Ces classes n'ont pas besoin de `ABSPATH`.
 
 ## Administration, migration et contrôle de sortie
 
