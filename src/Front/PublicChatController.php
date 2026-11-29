@@ -20,6 +20,8 @@ use WPIA\Service\Usage\VisitorIdentity;
 final class PublicChatController {
 	public const NAMESPACE_REST = 'wpia/v1';
 	public const COOKIE         = 'wpia_session';
+	/** Préfixe des transients d'anti-rafale (supprimés à la désinstallation). */
+	public const BURST_PREFIX   = 'wpia_burst_';
 
 	/** Balises et attributs autorisés dans une réponse affichée (liste blanche de l'issue 007). */
 	private const ALLOWED_HTML = array(
@@ -276,7 +278,7 @@ final class PublicChatController {
 		if ( '' === $identite ) {
 			return true;
 		}
-		$cle = 'wpia_burst_' . md5( $identite );
+		$cle = self::BURST_PREFIX . md5( $identite );
 		if ( false !== get_transient( $cle ) ) {
 			return false;
 		}

@@ -19,7 +19,9 @@ composer install
 Activez ensuite le plugin depuis l'administration WordPress. Les tables métier
 manquantes sont créées à l'activation et la version du schéma est enregistrée
 dans l'option `wpia_db_version`. Les données ne sont pas supprimées à la
-désactivation.
+désactivation. À la suppression du plugin, elles sont conservées, sauf si le
+réglage « Supprimer toutes les données à la désinstallation » est activé (voir
+[Sécurité, confidentialité et désinstallation](#sécurité-confidentialité-et-désinstallation)).
 
 ## Administration
 
@@ -29,9 +31,10 @@ L'accès est réservé aux utilisateurs disposant de `manage_options`.
 
 Les réglages globaux ont des valeurs prudentes par défaut et la sauvegarde ne
 remplace pas les champs absents d'une configuration existante. Les clés API et
-le contenu des documents sont chiffrés avec AES-256-GCM, à partir des salts
-WordPress. Une rotation de `AUTH_KEY` ou `SECURE_AUTH_KEY` sans déchiffrement et
-re-chiffrement préalable rend ces valeurs illisibles.
+le contenu des documents sont chiffrés avec AES-256-GCM. La clé est dérivée de la
+constante `WPIA_ENCRYPTION_KEY` si elle est définie dans `wp-config.php`, sinon
+des sels WordPress (voir
+[Sécurité, confidentialité et désinstallation](#sécurité-confidentialité-et-désinstallation)).
 
 La configuration IA utilise l'API Settings de WordPress pour la validation et
 la sauvegarde de la référence active ; les fournisseurs, comptes et chatbots
@@ -60,9 +63,9 @@ accès direct au fichier. La limite d'envoi est de 2 Mo.
 
 Le bouton de test API appelle uniquement le point de terminaison de liste des
 modèles. Il ne demande pas de génération IA. Les tailles en tokens des
-documents sont des estimations. L'affichage public du chatbot n'est pas encore
-fourni : le réglage d'affichage et le template associé sont enregistrés pour
-préparer le rendu public, mais ne modifient pas encore le front-office.
+documents sont des estimations. Le réglage « Afficher le chatbot » active le chat
+public (voir [Chat public](#chat-public)). Le réglage « Template associé » est
+enregistré mais n'est pas encore utilisé.
 
 ## Documents et contexte de l'IA
 
@@ -111,13 +114,49 @@ chatbot » coché dans les réglages. Le nonce est demandé à l'ouverture du ch
 rend l'interface compatible avec les caches de page. Voir
 `documentation/chat-public.md`.
 
+## Sécurité, confidentialité et désinstallation
+
+- **Clé de chiffrement.** Définir la constante dans `wp-config.php` est recommandé.
+  Une régénération des sels WordPress n'affecte alors plus les secrets du plugin :
+
+  ```php
+  define( 'WPIA_ENCRYPTION_KEY', 'une-valeur-aleatoire-d-au-moins-32-caracteres' );
+  ```
+
+  Une constante de moins de 32 caractères désactive le chiffrement, sans repli sur
+  les sels, et une notice d'administration le signale.
+- **Changement de clé.** Modifier les sels ou la constante, ou passer des sels à la
+  constante, rend illisibles la clé API et les documents déjà chiffrés. Le plugin
+  détecte ce changement et affiche une notice. La page « Sécurité » indique
+  l'origine de la clé et la procédure de reprise : ressaisir la clé API, supprimer
+  puis réimporter les documents, et confirmer. Une sauvegarde de la base ne sert à
+  rien sans la même clé.
+- **Politique de confidentialité.** Un texte est proposé dans « Réglages >
+  Confidentialité > Guide de la politique ». Il reprend les durées de conservation
+  configurées. Aucun message n'est stocké côté serveur. Les visiteurs anonymes sont
+  comptés par un HMAC de leur adresse IP, jamais par l'adresse elle-même.
+- **Désinstallation.** Le réglage « Supprimer toutes les données à la
+  désinstallation », dans « Alerte token », est désactivé par défaut. Activé, la
+  suppression du plugin efface ses tables, ses options, ses transients et le dossier
+  `wpia-private`. Désactivé, seules les tâches cron sont retirées. En multisite,
+  chaque site applique son propre réglage, et la suppression d'un site du réseau
+  efface ses données.
+
+Voir `documentation/securite.md`.
+
 ## Tests
 
 ```sh
-php tests/run.php
+php tests/run.php                                         # tous les tests
+php tests/run.php tests/Unit/Service/MarkdownRendererTest.php   # un seul fichier
 ```
 
-Les tests s'exécutent sans WordPress. Le jeu d'évaluation du cadrage, qui appelle
+Les tests s'exécutent sans WordPress. `tests/Unit/` reprend l'arborescence de
+`src/` (un fichier `*Test.php` par classe ou par sujet). L'environnement est dans
+`tests/bootstrap.php` : fausses fonctions WordPress (`tests/Support/wordpress.php`),
+assertions et aides partagées (`tests/Support/`), et doublures, une par fichier
+(`tests/Doubles/`). L'état global est remis à zéro avant chaque fichier. En ajoutant
+un test, mettez à jour `EXPECTED_TESTS` dans `tests/run.php`. Le jeu d'évaluation du cadrage, qui appelle
 un vrai modèle, se lance à la main : voir `tests/evaluation/README.md`.
 
-L'avancement des évolutions est suivi dans `docs/issues/README.md`.
+L'avancement des évolutions est suivi dans `documentation/issues/README.md`.

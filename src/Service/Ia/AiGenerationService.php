@@ -12,6 +12,7 @@ use WPIA\Service\Ia\Fournisseur\AbstractProvider;
 use WPIA\Service\Ia\Fournisseur\AnthropicProvider;
 use WPIA\Service\Ia\Fournisseur\CustomProvider;
 use WPIA\Service\Ia\Fournisseur\MistralProvider;
+use WPIA\Service\Ia\Fournisseur\OllamaContextSize;
 use WPIA\Service\Ia\Fournisseur\OllamaProvider;
 use WPIA\Service\Ia\Fournisseur\OpenAiProvider;
 use WPIA\Repository\LimiteUtilisationRepository;
@@ -151,10 +152,22 @@ class AiGenerationService {
 			array_merge( array( $systeme['stable'], $systeme['variable'] ), array_column( $conversation, 'content' ) ),
 			$config['max_tokens']
 		);
+		$visiteur = isset( $identites['visiteur'] ) && is_string( $identites['visiteur'] ) ? $identites['visiteur'] : $this->identity->fromRequest();
+		// Sans clé de chiffrement, un visiteur anonyme n'a pas d'identité (pas de HMAC
+		// d'IP) : le quota visiteur ne pourrait pas s'appliquer. On refuse, comme quand
+		// les compteurs sont inaccessibles. Cas utile surtout pour Ollama, qui
+		// n'a pas de clé API à déchiffrer et fonctionnerait sinon sans quota visiteur.
+		if ( '' === $visiteur && ! $this->cipher->isAvailable() ) {
+			return $this->logFailure(
+				'limits',
+				new \WP_Error( 'wpia_usage_unavailable', __( 'Le service est momentanément indisponible. Réessayez plus tard.', 'plugin-wordpress-ia' ), array( 'status' => 503 ) )
+			);
+		}
+
 		$reservation = $this->limiter->reserver(
 			$config['chatbot_id'],
 			array(
-				'visiteur' => isset( $identites['visiteur'] ) && is_string( $identites['visiteur'] ) ? $identites['visiteur'] : $this->identity->fromRequest(),
+				'visiteur' => $visiteur,
 				'session'  => isset( $identites['session'] ) && is_string( $identites['session'] ) ? $this->identity->forSession( $identites['session'] ) : '',
 			),
 			$estimation
@@ -163,21 +176,23 @@ class AiGenerationService {
 			return $this->logFailure( 'limits', $reservation );
 		}
 
-		$provider = $this->getProvider( $config['provider'] );
-		$response = $provider->generate(
-			$config['url'],
-			$api_key,
-			array(
-				'model'       => $config['model'],
-				'systeme'     => $systeme,
-				'messages'    => $conversation,
-				'temperature' => $config['temperature'],
-				'max_tokens'  => $config['max_tokens'],
-				'timeout'     => $config['timeout'],
-			)
+		$parametres = array(
+			'model'       => $config['model'],
+			'systeme'     => $systeme,
+			'messages'    => $conversation,
+			'temperature' => $config['temperature'],
+			'max_tokens'  => $config['max_tokens'],
+			'timeout'     => $config['timeout'],
 		);
+		if ( 'ollama' === $config['provider'] ) {
+			$parametres['num_ctx'] = OllamaContextSize::calculer( AdminSettings::get(), $config['max_tokens'] );
+			$this->logOllamaOverflow( $estimation, $parametres['num_ctx'] );
+		}
 
-		$result = $this->normalizer->normalize( $config['provider'], $response, $config['model'], $config['max_tokens'] );
+		$provider = $this->getProvider( $config['provider'] );
+		$response = $provider->generate( $config['url'], $api_key, $parametres );
+
+		$result = $this->normalizer->normalize( $config['provider'], $response, $config['model'] );
 		if ( is_wp_error( $result ) ) {
 			// Une réponse 2xx a été facturée même si elle est inexploitable :
 			// l'estimation est conservée. Sinon (réseau, 4xx, 5xx), on libère.
@@ -191,6 +206,10 @@ class AiGenerationService {
 
 		$this->limiter->confirmer( $reservation, $result['usage']['total_tokens'] );
 
+		if ( ! empty( $result['tronquee'] ) ) {
+			$this->logTruncation( $config['provider'], (string) ( $result['raison_arret'] ?? '' ) );
+		}
+
 		// Contrôle de sortie, avant tout retour (donc avant toute mise en cache, 011).
 		// Les tokens ont été facturés : ils restent comptés même si la réponse est remplacée.
 		$controle = ( new OutputGuard() )->controler( $result['content'], $config['chatbot'] );
@@ -201,6 +220,45 @@ class AiGenerationService {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Réponse coupée par la limite de tokens : servie, mais signalée à l'admin.
+	 */
+	private function logTruncation( string $provider, string $raison ): void {
+		if ( null === $this->wpdb ) {
+			return;
+		}
+
+		try {
+			( new LogRepository( $this->wpdb ) )->create(
+				'info',
+				'api',
+				'Response truncated (' . sanitize_key( $provider ) . ', ' . sanitize_key( $raison ) . ').'
+			);
+		} catch ( RuntimeException $exception ) {
+			error_log( 'WPIA: unable to log a truncated AI response.' );
+		}
+	}
+
+	/**
+	 * Ollama tronque sans erreur un prompt plus long que num_ctx : on le signale
+	 * dans le journal, avec les seuls nombres de tokens.
+	 */
+	private function logOllamaOverflow( int $estimation, int $num_ctx ): void {
+		if ( null === $this->wpdb || ! OllamaContextSize::depasse( $estimation, $num_ctx ) ) {
+			return;
+		}
+
+		try {
+			( new LogRepository( $this->wpdb ) )->create(
+				'warning',
+				'ollama',
+				'Estimated prompt (' . $estimation . ' tokens) may exceed num_ctx (' . $num_ctx . '): Ollama truncates without error.'
+			);
+		} catch ( RuntimeException $exception ) {
+			error_log( 'WPIA: unable to log the Ollama context overflow.' );
+		}
 	}
 
 	/**
@@ -462,11 +520,25 @@ class AiGenerationService {
 		$provider = in_array( $provider, array( 'openai', 'mistral', 'anthropic', 'ollama', 'custom', 'configuration', 'limits' ), true )
 			? $provider
 			: 'configuration';
-		$code = sanitize_key( $error->get_error_code() );
+		$details = array( $provider, sanitize_key( $error->get_error_code() ) );
+
+		// Statut HTTP, code machine et identifiant de requête : seulement pour un vrai
+		// fournisseur (wpia_limit_reached porte aussi status => 429, sans appel HTTP).
+		$data = $error->get_error_data();
+		if ( is_array( $data ) && ! in_array( $provider, array( 'configuration', 'limits' ), true ) ) {
+			if ( isset( $data['status'] ) && is_int( $data['status'] ) && $data['status'] > 0 ) {
+				$details[] = 'HTTP ' . $data['status'];
+			}
+			foreach ( array( 'provider_code', 'request_id' ) as $cle ) {
+				if ( isset( $data[ $cle ] ) && is_string( $data[ $cle ] ) && 1 === preg_match( '/^[A-Za-z0-9_-]{1,128}$/', $data[ $cle ] ) ) {
+					$details[] = $data[ $cle ];
+				}
+			}
+		}
 
 		if ( null !== $this->wpdb ) {
 			try {
-				( new LogRepository( $this->wpdb ) )->create( 'error', 'api', 'AI generation failed (' . $provider . ', ' . $code . ').' );
+				( new LogRepository( $this->wpdb ) )->create( 'error', 'api', 'AI generation failed (' . implode( ', ', $details ) . ').' );
 			} catch ( RuntimeException $exception ) {
 				error_log( 'WPIA: unable to write a sanitized AI generation log.' );
 			}

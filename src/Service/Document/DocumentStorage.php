@@ -6,6 +6,9 @@ use RuntimeException;
 use WPIA\Service\Securite\SecretCipher;
 
 class DocumentStorage {
+	/** Dossier des documents chiffrés, dans le dossier d'uploads du site. */
+	public const DIRECTORY = 'wpia-private';
+
 	private const MAX_SIZE = 2097152;
 
 	private SecretCipher $cipher;
@@ -103,7 +106,7 @@ class DocumentStorage {
 			throw new RuntimeException( 'The WordPress upload directory is unavailable.' );
 		}
 
-		$directory      = trailingslashit( $uploads['basedir'] ) . 'wpia-private';
+		$directory      = trailingslashit( $uploads['basedir'] ) . self::DIRECTORY;
 		if ( ! is_dir( $directory ) && ! wp_mkdir_p( $directory ) ) {
 			throw new RuntimeException( 'Unable to create the private document directory.' );
 		}

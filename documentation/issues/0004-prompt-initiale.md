@@ -25,7 +25,7 @@ Acceptation : tests de persistance, isolation entre sessions, chiffrement et err
 - **Session** : stocker le hash du jeton, jamais le jeton.
 - **Rétention** : index manquant sur `date_derniere_activite` ; `MigrationManager` ne fait que `dbDelta` (pas de migration de données).
 - **`nb_messages`** dénormalisé → mise à jour transactionnelle.
-- **Tests** : le faux `wpdb` de `tests/run.php` ne gère pas ces tables.
+- **Tests** : le faux `wpdb` (`tests/Support/wordpress.php`) ne gère pas ces tables.
 - Pas de `uninstall.php` (hors périmètre, à prévoir).
 
 ### Plan
@@ -109,9 +109,14 @@ Permettre à l'admin, s'il le souhaite, de relire les échanges de son chatbot, 
 
 ### Hors périmètre
 
-- AAD et rotation de clé avec ancienne clé (voir 010).
-- Export RGPD (voir 010).
+- AAD et rotation de clé avec ancienne clé (hors périmètre de 010 aussi).
 - Statistiques sur les questions posées.
+
+### Reporté depuis 010 (2026-11-29)
+
+- **Exportateur et effaceur RGPD** (`wp_privacy_personal_data_exporters` / `_erasers`, exigés par `claude.md`) : colonne nullable `user_id` sur `wpia_conversation` (renseignée si le visiteur est connecté), export des messages **déchiffrés**, effacement des conversations, des messages et des compteurs `u:<id>`. Les conversations anonymes ne sont ni exportables ni effaçables par e-mail : la durée de conservation fait office de garantie.
+- **Écran « Sécurité »** (à reconsidérer) : comptage sur demande des secrets indéchiffrables (clé API, documents, messages), en complément de la notice d'empreinte livrée par 010.
+- **Documentation :** compléter `documentation/securite.md` (livré par 010) pour les messages, au lieu d'écrire un nouveau document sur les sels.
 
 ### Critères d'acceptation
 
@@ -126,4 +131,4 @@ Permettre à l'admin, s'il le souhaite, de relire les échanges de son chatbot, 
 
 ### Tests
 
-Étendre le faux `wpdb` de `tests/run.php` aux tables `wpia_conversation` et `wpia_message`, puis couvrir chaque critère ci-dessus.
+Étendre le faux `wpdb` (`tests/Support/wordpress.php`, ou une doublure dans `tests/Doubles/`) aux tables `wpia_conversation` et `wpia_message`, puis couvrir chaque critère ci-dessus.

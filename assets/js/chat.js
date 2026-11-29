@@ -406,6 +406,9 @@
 				store( 'localStorage', this.limitKey(), today() );
 				message = T.limite;
 			}
+		} else if ( 'wpia_refusal' === code || 'wpia_service_busy' === code ) {
+			// Refus du modèle ou fournisseur surchargé : message du serveur, déjà destiné au visiteur.
+			message = result.data.message || T.erreur_service;
 		} else if ( 429 === result.status ) {
 			message = T.erreur_rapide;
 		} else if ( 400 === result.status ) {

@@ -88,20 +88,16 @@ class AdminSettings {
 			add_settings_error( self::OPTION_NAME, 'wpia_invalid_log_retention', __( 'La durée de conservation sélectionnée est invalide.', 'plugin-wordpress-ia' ), 'error' );
 		}
 
-		$enabled = isset( $input['chatbot_enabled'] ) && is_string( $input['chatbot_enabled'] )
-			? wp_unslash( $input['chatbot_enabled'] )
-			: '';
-		if ( '' === $enabled || '1' === $enabled ) {
-			$current['chatbot_enabled'] = '1' === $enabled ? 1 : 0;
+		$enabled = self::checkbox( $input, 'chatbot_enabled' );
+		if ( null !== $enabled ) {
+			$current['chatbot_enabled'] = $enabled;
 		} else {
 			add_settings_error( self::OPTION_NAME, 'wpia_invalid_chatbot_enabled', __( 'Le réglage d’affichage du chatbot est invalide.', 'plugin-wordpress-ia' ), 'error' );
 		}
 
-		$history = isset( $input['history_enabled'] ) && is_string( $input['history_enabled'] )
-			? wp_unslash( $input['history_enabled'] )
-			: '';
-		if ( '' === $history || '1' === $history ) {
-			$current['history_enabled'] = '1' === $history ? 1 : 0;
+		$history = self::checkbox( $input, 'history_enabled' );
+		if ( null !== $history ) {
+			$current['history_enabled'] = $history;
 		} else {
 			add_settings_error( self::OPTION_NAME, 'wpia_invalid_history_enabled', __( 'Le réglage de conservation de l’historique est invalide.', 'plugin-wordpress-ia' ), 'error' );
 		}
@@ -127,6 +123,28 @@ class AdminSettings {
 		}
 
 		return $current;
+	}
+
+	/**
+	 * Valeur d'une case à cocher : 1, 0, ou null si la valeur reçue est invalide.
+	 * Une case décochée n'est pas envoyée et vaut 0.
+	 *
+	 * Au premier enregistrement, l'option n'existe pas encore : update_option()
+	 * délègue à add_option(), qui rappelle le filtre de nettoyage avec la valeur
+	 * déjà nettoyée (l'entier 1 ou 0). Les deux formes sont donc acceptées.
+	 *
+	 * @param array<string, mixed> $input
+	 */
+	public static function checkbox( array $input, string $key ): ?int {
+		$value = $input[ $key ] ?? '';
+		if ( is_string( $value ) ) {
+			$value = wp_unslash( $value );
+		}
+		if ( in_array( $value, array( '1', 1 ), true ) ) {
+			return 1;
+		}
+
+		return in_array( $value, array( '', 0 ), true ) ? 0 : null;
 	}
 
 	public function register(): void {
