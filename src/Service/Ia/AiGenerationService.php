@@ -152,10 +152,22 @@ class AiGenerationService {
 			array_merge( array( $systeme['stable'], $systeme['variable'] ), array_column( $conversation, 'content' ) ),
 			$config['max_tokens']
 		);
+		$visiteur = isset( $identites['visiteur'] ) && is_string( $identites['visiteur'] ) ? $identites['visiteur'] : $this->identity->fromRequest();
+		// Sans clé de chiffrement, un visiteur anonyme n'a pas d'identité (pas de HMAC
+		// d'IP) : le quota visiteur ne pourrait pas s'appliquer. On refuse, comme quand
+		// les compteurs sont inaccessibles. Cas utile surtout pour Ollama, qui
+		// n'a pas de clé API à déchiffrer et fonctionnerait sinon sans quota visiteur.
+		if ( '' === $visiteur && ! $this->cipher->isAvailable() ) {
+			return $this->logFailure(
+				'limits',
+				new \WP_Error( 'wpia_usage_unavailable', __( 'Le service est momentanément indisponible. Réessayez plus tard.', 'plugin-wordpress-ia' ), array( 'status' => 503 ) )
+			);
+		}
+
 		$reservation = $this->limiter->reserver(
 			$config['chatbot_id'],
 			array(
-				'visiteur' => isset( $identites['visiteur'] ) && is_string( $identites['visiteur'] ) ? $identites['visiteur'] : $this->identity->fromRequest(),
+				'visiteur' => $visiteur,
 				'session'  => isset( $identites['session'] ) && is_string( $identites['session'] ) ? $this->identity->forSession( $identites['session'] ) : '',
 			),
 			$estimation

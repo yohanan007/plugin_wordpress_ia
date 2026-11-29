@@ -5,6 +5,9 @@ declare(strict_types=1);
 define( 'ARRAY_A', 'ARRAY_A' );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'HOUR_IN_SECONDS', 3600 );
+// Sels factices (aucune valeur réelle) : SecretCipher exige 32 caractères minimum.
+define( 'AUTH_KEY', 'test-auth-key-for-unit-tests-only-000' );
+define( 'SECURE_AUTH_KEY', 'test-secure-auth-key-for-unit-tests-only' );
 
 class WP_Error {
 	private string $code;
@@ -2778,5 +2781,638 @@ $run(
 	}
 );
 
-assertSameValue( 124, $tests, 'total passing test count' );
+/**
+ * Chiffreur réel dont la constante WPIA_ENCRYPTION_KEY est simulée (null : non définie).
+ */
+class KeyCipher extends WPIA\Service\Securite\SecretCipher {
+	private ?string $constant;
+
+	public function __construct( ?string $constant = null ) {
+		$this->constant = $constant;
+	}
+
+	protected function configuredKey(): ?string {
+		return $this->constant;
+	}
+}
+
+const TEST_CONSTANT_A = 'constante-de-test-a-0123456789abcdef';
+const TEST_CONSTANT_B = 'constante-de-test-b-0123456789abcdef';
+
+$run(
+	'encryption key: round trip with the salts and with WPIA_ENCRYPTION_KEY',
+	static function (): void {
+		$salts = new KeyCipher();
+		assertSameValue( 'salts', $salts->keySource(), 'salts source' );
+		assertSameValue( 'secret', $salts->decrypt( $salts->encrypt( 'secret' ) ), 'salts round trip' );
+
+		$constant = new KeyCipher( TEST_CONSTANT_A );
+		assertTrue( $constant->isAvailable(), 'constant available' );
+		assertSameValue( 'constant', $constant->keySource(), 'constant source' );
+		$encrypted = $constant->encrypt( 'secret' );
+		assertSameValue( 'secret', $constant->decrypt( $encrypted ), 'constant round trip' );
+
+		foreach ( array( 'salts' => $salts, 'other constant' => new KeyCipher( TEST_CONSTANT_B ) ) as $name => $other ) {
+			try {
+				$other->decrypt( $encrypted );
+				throw new LogicException( $name . ' must not decrypt a value encrypted with the constant' );
+			} catch ( RuntimeException $exception ) {
+				assertSameValue( 'The stored secret cannot be decrypted.', $exception->getMessage(), $name . ' error' );
+			}
+		}
+	}
+);
+
+$run(
+	'encryption key: without the constant, existing values and HMACs are unchanged',
+	static function (): void {
+		// Valeurs produites par le code d'avant 010, avec les sels factices des tests.
+		$cipher = new KeyCipher();
+		assertSameValue( 'cle-api-existante', $cipher->decrypt( 'wpia:v1:AQEBAQEBAQEBAQEBu9WsIy7PGIW40hrmhKtY9p6DpjnLXEqEGqTdV/ZZBN4w' ), 'legacy API key' );
+		assertSameValue( '6e95c9f31fadae480158be8267220b1e2eed4613a350509137c075fdf8e1c010', bin2hex( $cipher->derive( WPIA\Service\Document\KeywordNormalizer::KEY_CONTEXT ) ), 'keyword HMAC key' );
+		assertSameValue( 'ip:95fd9b05c8e871e59594fcd5825c221a9a2927c592fbc1b643b72ae77c270874', ( new VisitorIdentity( $cipher ) )->forIp( '203.0.113.7' ), 'IP HMAC' );
+		assertTrue( ( new VisitorIdentity( new KeyCipher( TEST_CONSTANT_A ) ) )->forIp( '203.0.113.7' ) !== ( new VisitorIdentity( $cipher ) )->forIp( '203.0.113.7' ), 'the constant changes the IP HMAC' );
+	}
+);
+
+$run(
+	'encryption key: a constant shorter than 32 characters disables encryption, without falling back to the salts',
+	static function (): void {
+		foreach ( array( '', 'trop-courte' ) as $value ) {
+			$cipher = new KeyCipher( $value );
+			assertTrue( ! $cipher->isAvailable(), 'unavailable: ' . $value );
+			assertTrue( $cipher->hasInvalidConstant(), 'invalid constant: ' . $value );
+			assertSameValue( 'constant', $cipher->keySource(), 'still reported as the constant' );
+			foreach ( array( 'encrypt', 'derive' ) as $method ) {
+				try {
+					$cipher->$method( 'secret' );
+					throw new LogicException( $method . ' must refuse an invalid constant' );
+				} catch ( RuntimeException $exception ) {
+					assertSameValue( 'OpenSSL or the encryption key is unavailable.', $exception->getMessage(), $method . ' error' );
+				}
+			}
+			assertSameValue( '', ( new VisitorIdentity( $cipher ) )->forIp( '203.0.113.7' ), 'no IP identifier without a key' );
+		}
+		assertTrue( ! ( new KeyCipher() )->hasInvalidConstant() && ! ( new KeyCipher( TEST_CONSTANT_A ) )->hasInvalidConstant(), 'valid configurations' );
+	}
+);
+
+$run(
+	'key fingerprint: recorded on first use, then reports a key change',
+	static function (): void {
+		unset( $GLOBALS['wpia_options'][ WPIA\Service\Securite\KeyFingerprint::OPTION ] );
+		$a = new WPIA\Service\Securite\KeyFingerprint( new KeyCipher( TEST_CONSTANT_A ) );
+		assertSameValue( 'new', $a->status(), 'nothing recorded yet' );
+		assertSameValue( 'ok', $a->check(), 'first use records the fingerprint' );
+		$stored = $GLOBALS['wpia_options'][ WPIA\Service\Securite\KeyFingerprint::OPTION ];
+		assertTrue( 1 === preg_match( '/^[0-9a-f]{64}$/', $stored ), 'SHA-256 hex fingerprint' );
+		assertTrue( ! str_contains( $stored, TEST_CONSTANT_A ) && $stored !== bin2hex( ( new KeyCipher( TEST_CONSTANT_A ) )->derive( 'wpia-api-secret-v1' ) ), 'neither the key nor the encryption key is stored' );
+		assertSameValue( 'ok', $a->check(), 'same key' );
+
+		$b = new WPIA\Service\Securite\KeyFingerprint( new KeyCipher( TEST_CONSTANT_B ) );
+		assertSameValue( 'changed', $b->check(), 'other constant' );
+		assertSameValue( 'changed', ( new WPIA\Service\Securite\KeyFingerprint( new KeyCipher() ) )->check(), 'switching back to the salts is a change too' );
+		assertSameValue( 'changed', $b->check(), 'check() does not overwrite a recorded fingerprint' );
+		assertTrue( $b->record(), 'acknowledged' );
+		assertSameValue( 'ok', $b->check(), 'new reference' );
+
+		$short = new WPIA\Service\Securite\KeyFingerprint( new KeyCipher( 'trop-courte' ) );
+		assertSameValue( 'unavailable', $short->check(), 'invalid constant' );
+		assertTrue( ! $short->record(), 'nothing recorded without a key' );
+		unset( $GLOBALS['wpia_options'][ WPIA\Service\Securite\KeyFingerprint::OPTION ] );
+	}
+);
+
+$run(
+	'context builder: a section encrypted with a previous key is skipped and logged without its content',
+	static function (): void {
+		$keywords = new WPIA\Service\Document\KeywordNormalizer( 'test-key' );
+		$new_key  = new KeyCipher( TEST_CONSTANT_B );
+		$sections = new ContextSections( new wpdb() );
+		$texts    = array(
+			array( new KeyCipher( TEST_CONSTANT_A ), 'Ancien', 'Contenu chiffré avec l’ancienne clé.' ),
+			array( $new_key, 'Nouveau', 'Contenu chiffré avec la nouvelle clé.' ),
+		);
+		foreach ( $texts as $i => list( $cipher, $title, $text ) ) {
+			$sections->rows[] = array(
+				'id'          => $i + 1,
+				'document_id' => 1,
+				'designation' => 'Doc',
+				'role'        => 'complet',
+				'titre'       => $title,
+				'contenu'     => $cipher->encrypt( $text ),
+				'tokens'      => WPIA\Service\Document\MarkdownSectionizer::tokens( $text ),
+				'mots_cles'   => $keywords->serialiser( $title . "\n" . $text ),
+			);
+		}
+
+		$log      = sys_get_temp_dir() . '/wpia-test-' . bin2hex( random_bytes( 6 ) ) . '.log';
+		$previous = ini_set( 'error_log', $log );
+		try {
+			$r = ( new WPIA\Service\Document\ContextBuilder( $sections, $new_key, $keywords ) )->construire( 1, 'contenu', 6000 );
+		} finally {
+			ini_set( 'error_log', (string) $previous );
+			$logged = (string) @file_get_contents( $log );
+			@unlink( $log );
+		}
+
+		assertTrue( str_contains( $r['complet'], 'nouvelle clé' ), 'readable section kept' );
+		assertTrue( ! str_contains( $r['complet'], 'ancienne clé' ), 'unreadable section skipped' );
+		assertTrue( str_contains( $logged, 'WPIA: unable to read the section 1.' ), 'failure logged: ' . $logged );
+		assertTrue( ! str_contains( $logged, 'ancienne' ), 'no content in the log' );
+	}
+);
+
+/*
+ * Désinstallation (issue 010, lot B). Faux multisite : chaque site a ses options,
+ * son préfixe de tables et son dossier d'uploads ; switch_to_blog() les échange.
+ */
+
+function wp_clear_scheduled_hook( string $hook ): void {
+	$GLOBALS['wpia_cleared_hooks'][] = get_current_blog_id() . ':' . $hook;
+}
+
+function is_multisite(): bool {
+	return ! empty( $GLOBALS['wpia_multisite'] );
+}
+
+function get_current_blog_id(): int {
+	return (int) ( $GLOBALS['wpia_blog_id'] ?? 1 );
+}
+
+function get_sites( array $args ): array {
+	return array_keys( $GLOBALS['wpia_sites'] );
+}
+
+function switch_to_blog( int $id ): void {
+	$GLOBALS['wpia_blog_stack'][]                       = get_current_blog_id();
+	$GLOBALS['wpia_sites'][ get_current_blog_id() ]     = $GLOBALS['wpia_options'];
+	$GLOBALS['wpia_blog_id']                            = $id;
+	$GLOBALS['wpia_options']                            = $GLOBALS['wpia_sites'][ $id ] ?? array();
+	$GLOBALS['wpdb']->prefix                            = $GLOBALS['wpdb']->get_blog_prefix( $id );
+}
+
+function restore_current_blog(): void {
+	switch_to_blog( (int) array_pop( $GLOBALS['wpia_blog_stack'] ) );
+	array_pop( $GLOBALS['wpia_blog_stack'] );
+}
+
+function wp_upload_dir( $time = null, bool $create_dir = true, bool $refresh_cache = false ): array {
+	return array(
+		'basedir' => $GLOBALS['wpia_upload_basedir'][ get_current_blog_id() ] ?? '',
+		'error'   => false,
+	);
+}
+
+function delete_option( string $name ): bool {
+	$GLOBALS['wpia_deleted_options'][] = get_current_blog_id() . ':' . $name;
+	unset( $GLOBALS['wpia_options'][ $name ] );
+	$GLOBALS['wpdb']->optionNames[ get_current_blog_id() ] = array_values( array_diff( $GLOBALS['wpdb']->optionNames[ get_current_blog_id() ] ?? array(), array( $name ) ) );
+	return true;
+}
+
+function delete_transient( string $name ): bool {
+	// Comme WordPress : la valeur et son expiration disparaissent.
+	$GLOBALS['wpia_deleted_transients'][] = get_current_blog_id() . ':' . $name;
+	$GLOBALS['wpdb']->optionNames[ get_current_blog_id() ] = array_values( array_diff( $GLOBALS['wpdb']->optionNames[ get_current_blog_id() ] ?? array(), array( '_transient_' . $name, '_transient_timeout_' . $name ) ) );
+	return true;
+}
+
+/**
+ * Faux wpdb : SHOW TABLES et SELECT option_name appliquent réellement le motif
+ * LIKE reçu (avec ses échappements), DROP TABLE retire la table.
+ */
+class UninstallWpdb extends wpdb {
+	public string $options = 'wp_options';
+	public array $tables = array();
+	/** @var array<int, array<int, string>> noms d'options par site */
+	public array $optionNames = array();
+	public array $queries = array();
+	private array $lastArgs = array();
+
+	public function esc_like( string $text ): string {
+		return addcslashes( $text, '_%\\' );
+	}
+
+	public function prepare( string $query, ...$args ): string {
+		$this->lastArgs = $args;
+		return $query;
+	}
+
+	public function get_blog_prefix( int $id = 0 ): string {
+		return $id > 1 ? 'wp_' . $id . '_' : 'wp_';
+	}
+
+	public function get_col( string $query ): array {
+		$this->queries[] = $query;
+		$source          = str_starts_with( $query, 'SHOW TABLES' ) ? $this->tables : ( $this->optionNames[ get_current_blog_id() ] ?? array() );
+		$regexes         = array_map( array( self::class, 'likeToRegex' ), $this->lastArgs );
+
+		return array_values( array_filter( $source, static fn( string $name ): bool => (bool) array_filter( $regexes, static fn( string $r ): bool => 1 === preg_match( $r, $name ) ) ) );
+	}
+
+	public function query( string $sql ): int|false {
+		$this->queries[] = $sql;
+		if ( preg_match( '/^DROP TABLE IF EXISTS `([^`]+)`$/', $sql, $m ) ) {
+			$this->tables = array_values( array_diff( $this->tables, array( $m[1] ) ) );
+		}
+		return 1;
+	}
+
+	public static function likeToRegex( string $like ): string {
+		$regex = '';
+		for ( $i = 0, $n = strlen( $like ); $i < $n; $i++ ) {
+			$char = $like[ $i ];
+			if ( '\\' === $char && $i + 1 < $n ) {
+				$regex .= preg_quote( $like[ ++$i ], '/' );
+			} elseif ( '%' === $char ) {
+				$regex .= '.*';
+			} elseif ( '_' === $char ) {
+				$regex .= '.';
+			} else {
+				$regex .= preg_quote( $char, '/' );
+			}
+		}
+		return '/^' . $regex . '$/s';
+	}
+}
+
+/** Dossier temporaire propre au test, supprimé par removeFixture(). */
+function uploadFixture(): string {
+	$dir = sys_get_temp_dir() . '/wpia-uninstall-' . bin2hex( random_bytes( 6 ) );
+	mkdir( $dir, 0700, true );
+	return $dir;
+}
+
+function privateFixture( string $basedir ): string {
+	$dir = $basedir . '/wpia-private';
+	mkdir( $dir . '/sous-dossier', 0700, true );
+	file_put_contents( $dir . '/document.wpia', 'chiffré' );
+	file_put_contents( $dir . '/.htaccess', 'Require all denied' );
+	file_put_contents( $dir . '/sous-dossier/autre.wpia', 'chiffré' );
+	return $dir;
+}
+
+function removeFixture( string $path ): void {
+	if ( is_link( $path ) || is_file( $path ) ) {
+		unlink( $path );
+		return;
+	}
+	if ( ! is_dir( $path ) ) {
+		return;
+	}
+	foreach ( array_diff( scandir( $path ), array( '.', '..' ) ) as $entry ) {
+		removeFixture( $path . '/' . $entry );
+	}
+	rmdir( $path );
+}
+
+/**
+ * Lance $test sur un faux WordPress (multisite si plusieurs sites), puis remet
+ * l'environnement global en état et supprime les dossiers temporaires.
+ *
+ * @param array<int, array<string, mixed>> $sites options de chaque site
+ */
+function withUninstallFixture( array $sites, callable $test ): void {
+	$saved = array( $GLOBALS['wpdb'], $GLOBALS['wpia_options'] );
+	$wpdb  = new UninstallWpdb();
+	$dirs  = array();
+	$GLOBALS['wpdb']              = $wpdb;
+	$GLOBALS['wpia_multisite']    = count( $sites ) > 1;
+	$GLOBALS['wpia_sites']        = $sites;
+	$GLOBALS['wpia_blog_id']      = 1;
+	$GLOBALS['wpia_blog_stack']   = array();
+	$GLOBALS['wpia_options']      = $sites[1];
+	$GLOBALS['wpia_cleared_hooks'] = $GLOBALS['wpia_deleted_options'] = $GLOBALS['wpia_deleted_transients'] = array();
+	foreach ( $sites as $id => $options ) {
+		$dirs[ $id ]                              = uploadFixture();
+		$GLOBALS['wpia_upload_basedir'][ $id ]    = $dirs[ $id ];
+		$wpdb->optionNames[ $id ]                 = array_keys( $options );
+	}
+	try {
+		$test( $wpdb, $dirs );
+	} finally {
+		array_map( 'removeFixture', $dirs );
+		list( $GLOBALS['wpdb'], $GLOBALS['wpia_options'] ) = $saved;
+		unset( $GLOBALS['wpia_multisite'], $GLOBALS['wpia_sites'], $GLOBALS['wpia_blog_id'], $GLOBALS['wpia_upload_basedir'] );
+	}
+}
+
+function uninstallOptions( int $delete ): array {
+	return array(
+		'wpia_uninstall_settings'            => array( 'delete_data_on_uninstall' => $delete ),
+		'wpia_db_version'                    => '1.5.0',
+		'_transient_wpia_burst_abc'          => 1,
+		'_transient_timeout_wpia_burst_abc'  => 123,
+		'wpiax_autre_plugin'                 => 1,
+		'autre_wpia_option'                  => 1,
+		'wpia_option_d_un_autre_plugin'      => 1,
+		'_transient_wpia_cache_d_un_autre'   => 1,
+	);
+}
+
+$run(
+	'uninstall: data deletion is off by default and saved from a checkbox',
+	static function (): void {
+		$settings = WPIA\Admin\UninstallSettings::class;
+		assertTrue( ! array_key_exists( $settings::OPTION_NAME, $GLOBALS['wpia_options'] ), 'nothing saved yet' );
+		assertTrue( ! $settings::deleteDataOnUninstall(), 'off by default' );
+		assertTrue( ! array_key_exists( 'delete_data_on_uninstall', WPIA\Admin\AdminSettings::defaults() ), 'not part of the admin settings' );
+		assertSameValue( 1, $settings::sanitize( array( 'delete_data_on_uninstall' => '1' ) )['delete_data_on_uninstall'], 'checked' );
+
+		$GLOBALS['wpia_options'][ $settings::OPTION_NAME ] = array( 'delete_data_on_uninstall' => 1 );
+		assertTrue( $settings::deleteDataOnUninstall(), 'saved value read' );
+		// Case décochée : WordPress n'envoie rien et passe null au filtre.
+		assertSameValue( 0, $settings::sanitize( null )['delete_data_on_uninstall'], 'unchecked' );
+		$GLOBALS['wpia_settings_errors'] = array();
+		assertSameValue( 1, $settings::sanitize( array( 'delete_data_on_uninstall' => 'oui' ) )['delete_data_on_uninstall'], 'invalid value keeps the current one' );
+		assertSameValue( 'wpia_invalid_delete_data_on_uninstall', $GLOBALS['wpia_settings_errors'][0]['code'] ?? '', 'invalid value reported' );
+		unset( $GLOBALS['wpia_options'][ $settings::OPTION_NAME ] );
+	}
+);
+
+$run(
+	'uninstall: option off, data is kept and only the cron jobs are removed',
+	static function (): void {
+		withUninstallFixture(
+			array( 1 => uninstallOptions( 0 ) ),
+			static function ( UninstallWpdb $wpdb, array $dirs ): void {
+				$wpdb->tables = array( 'wp_wpia_chatbot', 'wp_wpia_log' );
+				$private      = privateFixture( $dirs[1] );
+				WPIA\Infrastructure\Uninstaller::uninstall();
+				assertSameValue( array( '1:wpia_purge_logs', '1:wpia_purge_usage' ), $GLOBALS['wpia_cleared_hooks'], 'cron jobs removed' );
+				assertSameValue( array( 'wp_wpia_chatbot', 'wp_wpia_log' ), $wpdb->tables, 'tables kept' );
+				assertSameValue( array(), $GLOBALS['wpia_deleted_options'], 'options kept' );
+				assertTrue( is_file( $private . '/document.wpia' ), 'documents kept' );
+			}
+		);
+	}
+);
+
+$run(
+	'uninstall: option on, plugin tables, options, transients and documents are deleted, nothing else',
+	static function (): void {
+		withUninstallFixture(
+			array( 1 => uninstallOptions( 1 ) ),
+			static function ( UninstallWpdb $wpdb, array $dirs ): void {
+				$wpdb->tables = array( 'wp_wpia_chatbot', 'wp_wpia_limite_utilisation_old_110', 'wp_wpiax_autre', 'wp_2_wpia_chatbot', 'wp_posts' );
+				privateFixture( $dirs[1] );
+				file_put_contents( $dirs[1] . '/photo.jpg', 'media' );
+				WPIA\Infrastructure\Uninstaller::uninstall();
+				assertSameValue( array( 'wp_wpiax_autre', 'wp_2_wpia_chatbot', 'wp_posts' ), $wpdb->tables, 'only this site\'s wpia_ tables dropped' );
+				assertSameValue( array( '1:wpia_burst_abc' ), $GLOBALS['wpia_deleted_transients'], 'burst transients deleted' );
+				assertSameValue( array( 'wpiax_autre_plugin', 'autre_wpia_option', 'wpia_option_d_un_autre_plugin', '_transient_wpia_cache_d_un_autre' ), $wpdb->optionNames[1], 'only the plugin\'s own options deleted' );
+				foreach ( WPIA\Infrastructure\Uninstaller::OPTIONS as $option ) {
+					assertTrue( in_array( '1:' . $option, $GLOBALS['wpia_deleted_options'], true ), 'option deleted: ' . $option );
+				}
+				assertTrue( ! file_exists( $dirs[1] . '/wpia-private' ), 'private directory deleted' );
+				assertTrue( is_file( $dirs[1] . '/photo.jpg' ), 'other uploads kept' );
+				assertSameValue( 2, count( $GLOBALS['wpia_cleared_hooks'] ), 'cron jobs removed' );
+			}
+		);
+	}
+);
+
+$run(
+	'uninstall: the document directory is deleted without following symbolic links',
+	static function (): void {
+		withUninstallFixture(
+			array( 1 => uninstallOptions( 1 ) ),
+			static function ( UninstallWpdb $wpdb, array $dirs ): void {
+				$outside = uploadFixture();
+				try {
+					file_put_contents( $outside . '/precieux.txt', 'à garder' );
+					$private = privateFixture( $dirs[1] );
+					symlink( $outside, $private . '/lien-dossier' );
+					symlink( $outside . '/precieux.txt', $private . '/lien-fichier' );
+					assertTrue( WPIA\Infrastructure\Uninstaller::deletePrivateDirectory(), 'deleted' );
+					assertTrue( ! file_exists( $private ) && ! is_link( $private . '/lien-dossier' ), 'directory and links removed' );
+					assertTrue( is_file( $outside . '/precieux.txt' ), 'link targets untouched' );
+
+					symlink( $outside, $private );
+					$log      = sys_get_temp_dir() . '/wpia-test-' . bin2hex( random_bytes( 6 ) ) . '.log';
+					$previous = ini_set( 'error_log', $log );
+					try {
+						assertTrue( ! WPIA\Infrastructure\Uninstaller::deletePrivateDirectory(), 'a linked root directory is refused' );
+					} finally {
+						ini_set( 'error_log', (string) $previous );
+						@unlink( $log );
+					}
+					assertTrue( is_link( $private ) && is_file( $outside . '/precieux.txt' ), 'linked root and its target untouched' );
+				} finally {
+					removeFixture( $outside );
+				}
+			}
+		);
+	}
+);
+
+$run(
+	'uninstall: multisite cleans each site according to its own setting',
+	static function (): void {
+		withUninstallFixture(
+			array( 1 => uninstallOptions( 0 ), 2 => uninstallOptions( 1 ) ),
+			static function ( UninstallWpdb $wpdb, array $dirs ): void {
+				$wpdb->tables = array( 'wp_wpia_chatbot', 'wp_2_wpia_chatbot', 'wp_2_wpia_log' );
+				privateFixture( $dirs[1] );
+				privateFixture( $dirs[2] );
+				WPIA\Infrastructure\Uninstaller::uninstall();
+				assertSameValue( array( 'wp_wpia_chatbot' ), $wpdb->tables, 'site 2 tables dropped, site 1 kept' );
+				assertTrue( is_file( $dirs[1] . '/wpia-private/document.wpia' ), 'site 1 documents kept' );
+				assertTrue( ! file_exists( $dirs[2] . '/wpia-private' ), 'site 2 documents deleted' );
+				assertSameValue( array( '1:wpia_purge_logs', '1:wpia_purge_usage', '2:wpia_purge_logs', '2:wpia_purge_usage' ), $GLOBALS['wpia_cleared_hooks'], 'cron jobs removed on every site' );
+				assertTrue( ! array_filter( $GLOBALS['wpia_deleted_options'], static fn( string $o ): bool => str_starts_with( $o, '1:' ) ), 'site 1 options kept' );
+				assertSameValue( 1, get_current_blog_id(), 'current site restored' );
+				assertSameValue( 'wp_', $wpdb->prefix, 'prefix restored' );
+			}
+		);
+	}
+);
+
+$run(
+	'uninstall: deleting a network site drops its plugin tables and documents',
+	static function (): void {
+		withUninstallFixture(
+			array( 1 => uninstallOptions( 0 ), 2 => uninstallOptions( 0 ) ),
+			static function ( UninstallWpdb $wpdb, array $dirs ): void {
+				$wpdb->tables = array( 'wp_wpia_chatbot', 'wp_2_wpia_chatbot', 'wp_2_wpia_log', 'wp_2_posts' );
+				privateFixture( $dirs[1] );
+				privateFixture( $dirs[2] );
+				assertSameValue(
+					array( 'posts' => 'wp_2_posts', 0 => 'wp_2_wpia_chatbot', 1 => 'wp_2_wpia_log' ),
+					WPIA\Infrastructure\Uninstaller::filterDropTables( array( 'posts' => 'wp_2_posts' ), 2 ),
+					'site 2 tables added'
+				);
+				WPIA\Infrastructure\Uninstaller::onUninitializeSite( (object) array( 'blog_id' => '2' ) );
+				assertTrue( ! file_exists( $dirs[2] . '/wpia-private' ), 'site 2 documents deleted' );
+				assertTrue( is_file( $dirs[1] . '/wpia-private/document.wpia' ), 'site 1 documents kept' );
+				assertSameValue( 1, get_current_blog_id(), 'current site restored' );
+			}
+		);
+	}
+);
+
+/*
+ * Politique de confidentialité (issue 010, lot C).
+ */
+
+function esc_html( string $text ): string {
+	return htmlspecialchars( $text, ENT_QUOTES, 'UTF-8' );
+}
+
+function esc_html__( string $text, string $domain = '' ): string {
+	return esc_html( $text );
+}
+
+function wp_kses_post( string $html ): string {
+	return $html;
+}
+
+function wp_add_privacy_policy_content( string $plugin_name, string $policy_text ): void {
+	$GLOBALS['wpia_privacy_content'][ $plugin_name ] = $policy_text;
+}
+
+$run(
+	'privacy policy: the suggested text describes the data and the configured retention',
+	static function (): void {
+		$saved = $GLOBALS['wpia_options']['wpia_admin_settings'] ?? null;
+		try {
+			$GLOBALS['wpia_options']['wpia_admin_settings'] = array( 'usage_retention_days' => 30, 'log_retention' => 'monthly' );
+			$policy = new WPIA\Service\PrivacyPolicy();
+			$policy->addPolicyContent();
+			$text = $GLOBALS['wpia_privacy_content']['IA Chatbot'] ?? '';
+			foreach ( array( 'fournisseur d’intelligence artificielle', 'stockage de session', 'stockage local', 'wpia_session', 'empreinte de votre adresse IP', 'après 30 jours', 'conservés un mois', 'multisite' ) as $expected ) {
+				assertTrue( str_contains( $text, esc_html( $expected ) ), 'policy mentions: ' . $expected );
+			}
+			assertTrue( str_contains( $text, 'class="privacy-policy-tutorial"' ), 'tutorial note for the admin' );
+
+			$GLOBALS['wpia_options']['wpia_admin_settings'] = array( 'log_retention' => 'never' );
+			$text = $policy->content();
+			assertTrue( str_contains( $text, 'après 7 jours' ), 'default usage retention' );
+			assertTrue( str_contains( $text, 'sans limite de durée' ), 'logs never purged' );
+		} finally {
+			$GLOBALS['wpia_options']['wpia_admin_settings'] = $saved;
+			unset( $GLOBALS['wpia_privacy_content'] );
+		}
+	}
+);
+
+/*
+ * Corrections de revue (issue 010).
+ */
+
+$run(
+	'uninstall setting: the second sanitize pass of add_option() keeps the checked value',
+	static function (): void {
+		$settings = WPIA\Admin\UninstallSettings::class;
+		unset( $GLOBALS['wpia_options'][ $settings::OPTION_NAME ] );
+		// Premier enregistrement : update_option() -> add_option() rappelle sanitize() sur la valeur nettoyée.
+		assertSameValue( 1, $settings::sanitize( $settings::sanitize( array( 'delete_data_on_uninstall' => '1' ) ) )['delete_data_on_uninstall'], 'checked survives' );
+		assertSameValue( 0, $settings::sanitize( $settings::sanitize( null ) )['delete_data_on_uninstall'], 'unchecked survives' );
+	}
+);
+
+class UnavailableCipher extends TestCipher {
+	public function isAvailable(): bool {
+		return false;
+	}
+}
+
+$run(
+	'usage: without an encryption key, an anonymous visitor is refused (503) instead of escaping the visitor quota',
+	static function (): void {
+		limitSettings();
+		$GLOBALS['wpdb']->rows = serviceRows( 'ollama', '' );
+		$GLOBALS['wpia_options']['wpia_active_configuration'] = array( 'provider_type' => 'ollama', 'provider_id' => 1, 'account_id' => 1, 'chatbot_id' => 1 );
+		$calls = 0;
+		$GLOBALS['wpia_http_callback'] = static function () use ( &$calls ): array {
+			++$calls;
+			return response( 200, '{"message":{"role":"assistant","content":"Bonjour."},"done":true,"done_reason":"stop"}' );
+		};
+
+		$result = service( new UnavailableCipher() )->generate( 'Bonjour', array( 'visiteur' => '' ) );
+		assertSameValue( 'wpia_usage_unavailable', $result->get_error_code(), 'refused' );
+		assertSameValue( 503, $result->get_error_data()['status'], 'service unavailable' );
+		assertSameValue( 0, $calls, 'provider not called' );
+
+		service( new UnavailableCipher() )->generate( 'Bonjour', array( 'visiteur' => 'u:1' ) );
+		assertSameValue( 1, $calls, 'a logged-in user keeps a quota identity' );
+		service( new TestCipher() )->generate( 'Bonjour', array( 'visiteur' => '' ) );
+		assertSameValue( 2, $calls, 'no IP (CLI) with a valid key is unchanged' );
+	}
+);
+
+class SaltlessCipher extends KeyCipher {
+	public function isAvailable(): bool {
+		return false;
+	}
+}
+
+$run(
+	'security page: the key origin says when the configured source is unusable',
+	static function (): void {
+		$label = array( WPIA\Admin\AdminController::class, 'keyOriginLabel' );
+		assertSameValue( 'Constante WPIA_ENCRYPTION_KEY (wp-config.php)', $label( new KeyCipher( TEST_CONSTANT_A ) ), 'valid constant' );
+		assertTrue( str_contains( $label( new KeyCipher( 'trop-courte' ) ), 'inutilisable' ), 'short constant' );
+		assertSameValue( 'Sels WordPress AUTH_KEY et SECURE_AUTH_KEY', $label( new KeyCipher() ), 'valid salts' );
+		assertTrue( str_contains( $label( new SaltlessCipher() ), 'inutilisables' ), 'unusable salts' );
+	}
+);
+
+$run(
+	'uninstall: every wpia_ option read or written in src/ is in the uninstall list',
+	static function (): void {
+		$files = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( dirname( __DIR__ ) . '/src', FilesystemIterator::SKIP_DOTS ) );
+		$found = array();
+		foreach ( $files as $file ) {
+			if ( 'php' !== $file->getExtension() ) {
+				continue;
+			}
+			preg_match_all( "/(?:get|update|add)_option\(\s*'(wpia_[a-z0-9_]+)'/", (string) file_get_contents( $file->getPathname() ), $m );
+			preg_match_all( "/const\s+[A-Z_]*OPTION[A-Z_]*\s*=\s*'(wpia_[a-z0-9_]+)'/", (string) file_get_contents( $file->getPathname() ), $c );
+			$found = array_merge( $found, $m[1], $c[1] );
+		}
+		$found = array_values( array_unique( $found ) );
+		assertTrue( count( $found ) >= 8, 'scan finds the plugin options' );
+		$missing = array_diff( $found, WPIA\Infrastructure\Uninstaller::OPTIONS );
+		assertSameValue( array(), array_values( $missing ), 'options missing from Uninstaller::OPTIONS' );
+	}
+);
+
+function wp_get_theme(): object {
+	return new class() {
+		public function get_page_templates(): array {
+			return array();
+		}
+	};
+}
+
+$run(
+	'admin settings: the second sanitize pass of add_option() keeps the checked boxes',
+	static function (): void {
+		$saved = $GLOBALS['wpia_options']['wpia_admin_settings'] ?? null;
+		try {
+			unset( $GLOBALS['wpia_options']['wpia_admin_settings'] );
+			$form   = array( 'chatbot_enabled' => '1', 'history_enabled' => '1', 'chatbot_template' => '', 'log_retention' => 'monthly' );
+			$GLOBALS['wpia_settings_errors'] = array();
+			// Premier enregistrement : update_option() -> add_option() rappelle sanitize() sur la valeur nettoyée.
+			$stored = WPIA\Admin\AdminSettings::sanitize( WPIA\Admin\AdminSettings::sanitize( $form ) );
+			assertSameValue( 1, $stored['chatbot_enabled'], 'chatbot stays enabled' );
+			assertSameValue( 1, $stored['history_enabled'], 'history stays enabled' );
+			assertSameValue( 'monthly', $stored['log_retention'], 'other fields unchanged' );
+			assertTrue( ! array_filter( $GLOBALS['wpia_settings_errors'], static fn( array $e ): bool => 'error' === $e['type'] ), 'no validation error' );
+
+			$unchecked = WPIA\Admin\AdminSettings::sanitize( WPIA\Admin\AdminSettings::sanitize( array( 'log_retention' => 'weekly' ) ) );
+			assertSameValue( array( 0, 0 ), array( $unchecked['chatbot_enabled'], $unchecked['history_enabled'] ), 'unchecked boxes stay off' );
+
+			$GLOBALS['wpia_settings_errors'] = array();
+			WPIA\Admin\AdminSettings::sanitize( array( 'chatbot_enabled' => 'oui', 'history_enabled' => array( '1' ) ) );
+			assertSameValue( array( 'wpia_invalid_chatbot_enabled', 'wpia_invalid_history_enabled' ), array_column( $GLOBALS['wpia_settings_errors'], 'code' ), 'invalid values still reported' );
+		} finally {
+			$GLOBALS['wpia_options']['wpia_admin_settings'] = $saved;
+		}
+	}
+);
+
+assertSameValue( 141, $tests, 'total passing test count' );
 echo "All {$tests} tests passed.\n";

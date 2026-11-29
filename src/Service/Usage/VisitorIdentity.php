@@ -2,12 +2,21 @@
 
 namespace WPIA\Service\Usage;
 
+use RuntimeException;
+use WPIA\Service\Securite\SecretCipher;
+
 /**
  * Calcule les identifiants pseudonymes des portées « visiteur » et « session ».
  * Aucune IP ni aucun jeton en clair n'est jamais retourné.
  */
 class VisitorIdentity {
 	private const HKDF_CONTEXT = 'wpia-ip-v1';
+
+	private SecretCipher $cipher;
+
+	public function __construct( ?SecretCipher $cipher = null ) {
+		$this->cipher = $cipher ?? new SecretCipher();
+	}
 
 	/**
 	 * Identifiant du visiteur courant : « u:<id> » si connecté, sinon « ip:<hmac> ».
@@ -37,7 +46,15 @@ class VisitorIdentity {
 			return '';
 		}
 
-		return 'ip:' . hash_hmac( 'sha256', $this->normalizeIp( $ip ), $this->key() );
+		// Sans clé disponible, pas d'identifiant : l'appelant traite '' comme
+		// « aucune identité exploitable », jamais en repli sur l'IP en clair.
+		try {
+			$key = $this->cipher->derive( self::HKDF_CONTEXT );
+		} catch ( RuntimeException $exception ) {
+			return '';
+		}
+
+		return 'ip:' . hash_hmac( 'sha256', $this->normalizeIp( $ip ), $key );
 	}
 
 	/**
@@ -63,9 +80,5 @@ class VisitorIdentity {
 		}
 
 		return (string) inet_ntop( substr( $packed, 0, 8 ) . str_repeat( "\0", 8 ) ) . '/64';
-	}
-
-	private function key(): string {
-		return hash_hkdf( 'sha256', wp_salt( 'auth' ) . wp_salt( 'secure_auth' ), 32, self::HKDF_CONTEXT );
 	}
 }
