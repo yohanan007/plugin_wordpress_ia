@@ -147,10 +147,16 @@ Voir `documentation/securite.md`.
 ## Tests
 
 ```sh
-php tests/run.php
+php tests/run.php                                         # tous les tests
+php tests/run.php tests/Unit/Service/MarkdownRendererTest.php   # un seul fichier
 ```
 
-Les tests s'exécutent sans WordPress. Le jeu d'évaluation du cadrage, qui appelle
+Les tests s'exécutent sans WordPress. `tests/Unit/` reprend l'arborescence de
+`src/` (un fichier `*Test.php` par classe ou par sujet). L'environnement est dans
+`tests/bootstrap.php` : fausses fonctions WordPress (`tests/Support/wordpress.php`),
+assertions et aides partagées (`tests/Support/`), et doublures, une par fichier
+(`tests/Doubles/`). L'état global est remis à zéro avant chaque fichier. En ajoutant
+un test, mettez à jour `EXPECTED_TESTS` dans `tests/run.php`. Le jeu d'évaluation du cadrage, qui appelle
 un vrai modèle, se lance à la main : voir `tests/evaluation/README.md`.
 
 L'avancement des évolutions est suivi dans `documentation/issues/README.md`.

@@ -33,7 +33,7 @@ Aucune base ni installation WordPress n'est nécessaire. Le script écrit `rappo
 - `questions.md` : les 20 questions, leur comportement attendu et le contrôle appliqué.
 - `chatbot-exemple.php` et `cv-exemple.md` : chatbot et CV fictifs (Marie Durand).
 - `Evaluateur.php` : lecture des questions et contrôle d'une réponse, testés sans réseau
-  dans `tests/run.php`.
+  dans `tests/Unit/Evaluation/EvaluateurTest.php`.
 - `run.php` : construit le prompt avec les classes du plugin, force la température à 0,
   compare la réponse **brute** (avant remplacement par `OutputGuard`) à l'attendu.
 
